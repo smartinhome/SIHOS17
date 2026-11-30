@@ -645,10 +645,15 @@ static void mtf_derive_power_factor(mtf_field_t *out, int *nf, int max) {
     int ic = mtf_find(out, *nf, "moc_bierna_c_var");
     if (il < 0 && ic < 0) return;
 
-    double p = out[ip].value * 1000.0;                    // kW -> W
+    // beta451: moc wypadkowa. Przy fotowoltaice pobor bywa 0, a energia plynie
+    // do sieci - wtedy liczymy z mocy oddawanej (dotad pole nie powstawalo
+    // i panel trzymal stary cos fi z porannego malego poboru).
+    int ie = mtf_find(out, *nf, "moc_produkcji_kw");
+    double p = (out[ip].value - (ie >= 0 ? out[ie].value : 0.0)) * 1000.0; // kW -> W
+    if (p < 0) p = -p;
     double q = (il >= 0 ? out[il].value : 0.0)
              - (ic >= 0 ? out[ic].value : 0.0);           // VAR, ze znakiem
-    // Ponizej ~20 W pobor to praktycznie sam szum pomiaru - cos fi wychodzilby
+    // Ponizej ~20 W moc to praktycznie sam szum pomiaru - cos fi wychodzilby
     // z niego losowy (0,05 przy 5 W nic nie znaczy), wiec pola nie tworzymy.
     if (p < 20.0) return;
 

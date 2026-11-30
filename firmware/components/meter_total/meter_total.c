@@ -713,8 +713,12 @@ static int difvif_fields(const uint8_t *p, int len, mtf_field_t *out, int max_fi
         uint8_t v = vif & 0x7F;
         // "energia wsteczna" (produkcja): VIFE 0x3C w lancuchu (Amiplus: 83 3C)
         bool backflow = (vife == 0x3C || vife_first == 0x3C);
+        // beta450: energia i moc tylko bez VIFE albo z samym 0x3C. GAMA 350
+        // nadaje "0B AB C8 FC 10 000007" - gorny limit mocy (70 kW) z VIF mocy
+        // i VIFE C8; bral go jako moc czynna, gdy prawdziwa wynosila 0.
+        bool plain = !have_vife || (vife_first & 0x7F) == 0x3C;
 
-        if (v <= 0x07 && func == 0 && !storage) {
+        if (v <= 0x07 && func == 0 && !storage && plain) {
             // Energia Wh, 10^(n-3) -> kWh
             int e = (v & 0x07) - 3;
             double m = 1; for (int z=0; z<(e<0?-e:e); z++) m *= 10;
@@ -731,7 +735,7 @@ static int difvif_fields(const uint8_t *p, int len, mtf_field_t *out, int max_fi
                 mtf_put(out, &nf, max_fields, name, kwh, "kWh", 1);
             }
         }
-        else if (v >= 0x28 && v <= 0x2F && !storage) {
+        else if (v >= 0x28 && v <= 0x2F && !storage && plain) {
             // Moc W, 10^(n-3) -> kW; funkcja 1 = wartosc maksymalna
             int e = (v & 0x07) - 3;
             double m = 1; for (int z=0; z<(e<0?-e:e); z++) m *= 10;

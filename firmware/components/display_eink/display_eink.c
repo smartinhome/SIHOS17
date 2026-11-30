@@ -962,8 +962,8 @@ static const char *PL_WD3[7] = { "nd", "pon", "wt", "śr", "czw", "pt", "sob" };
 
 static weather_icon_t wmo_icon(int c, const char **desc) {
     const char *d = ""; weather_icon_t i = WI_CLOUDY;
-    if (c == 0)                         { d = "bezchmurnie"; i = WI_SUNNY; }
-    else if (c == 1 || c == 2)          { d = "małe zachm."; i = WI_PARTLY; }
+    if (c == 0)                         { d = "pogodnie";    i = WI_SUNNY; }   // beta449: max 9 znakow F14 (x 44..121)
+    else if (c == 1 || c == 2)          { d = "małe chm.";   i = WI_PARTLY; }
     else if (c == 3)                    { d = "pochmurno";   i = WI_CLOUDY; }
     else if (c == 45 || c == 48)        { d = "mgła";        i = WI_FOG; }
     else if (c >= 51 && c <= 57)        { d = "mżawka";      i = WI_RAINY; }
@@ -1017,6 +1017,8 @@ static void draw_weather_page(int page_no, int total_pages) {
     fb_draw_text(&F14, 44, 46, desc);
     char od[48]; fmt_deg(b, sizeof(b), d.apparent);   // beta447: 11 + 23 + 1 bajtow
     snprintf(od, sizeof(od), "odczuwalna %s", b);
+    // beta449: "odczuwalna -10°" (120 px) dotykala kropkowanej linii x=124
+    if (4 + fb_text_width(&F14, od) > 120) snprintf(od, sizeof(od), "odczuw. %s", b);
     fb_draw_text(&F14, 4, 62, od);
 
     // prawa kolumna
@@ -1037,8 +1039,10 @@ static void draw_weather_page(int page_no, int total_pages) {
     const char *val[3] = { v1, v2, v3 };
     const char *unit[3] = { "%", "km/h", u3 };
     for (int i = 0, y = 21; i < 3; i++, y += 19) {
-        fb_draw_text(&F14, 130, y, lbl[i]);
         int r = 246 - fb_text_width(&F14, unit[i]) - 2;
+        // beta449: przy 100% "wilgotność" sklejala sie z liczba
+        if (i == 0 && 130 + fb_text_width(&F14, lbl[0]) + 6 > r - fb_text_width(&F16, val[0])) lbl[0] = "wilgotn.";
+        fb_draw_text(&F14, 130, y, lbl[i]);
         fb_draw_text(&F14, r + 2, y, unit[i]);
         fb_draw_text(&F16, r - fb_text_width(&F16, val[i]), y, val[i]);
         dots_h(130, y + 16, 117);
@@ -1052,12 +1056,13 @@ static void draw_weather_page(int page_no, int total_pages) {
         int x = i * cw;
         if (i) dots_v(x, 83, 38);
         fb_draw_text(&F14, x + 6, 83, PL_WD3[w->wday % 7]);
-        fb_draw_bitmap(x + cw - 30, 82, WI24[wmo_icon(w->code, NULL)], 24, 3, 1);
+        fb_draw_bitmap(x + cw - 30, 81, WI24[wmo_icon(w->code, NULL)], 24, 3, 1);
         char mx[24], mn[24];
         fmt_deg(mx, sizeof(mx), w->tmax);
         fmt_deg(mn, sizeof(mn), w->tmin);
-        fb_draw_text(&F16, x + 6, 103, mx);
-        fb_draw_text(&F14, x + 6 + fb_text_width(&F16, mx) + 6, 103, mn);
+        // beta449: nizej, zeby "-15°" nie wchodzilo pod ikone sniegu
+        fb_draw_text(&F16, x + 6, 106, mx);
+        fb_draw_text(&F14, x + 6 + fb_text_width(&F16, mx) + 6, 106, mn);
     }
 }
 

@@ -38,14 +38,6 @@
    "opis": "Pogoda na wyświetlaczu e-ink (Open-Meteo, domyślnie wyłączona)"
   },
   {
-   "v": "v1.0.0-beta446",
-   "data": "2026-11-26",
-   "godz": "",
-   "kat": "Nowość",
-   "opis": "Pogoda na wyświetlaczu e-ink – błąd kompilacji, wydana w beta447",
-   "wydana": false
-  },
-  {
    "v": "v1.0.0-beta445",
    "data": "2026-11-25",
    "godz": "13:16",
@@ -226,6 +218,797 @@
    "godz": "08:06",
    "kat": "Poprawka",
    "opis": "Poprawki konsoli i formatu liczb w Licznikach"
+  },
+  {
+   "v": "v1.0.0-beta419",
+   "data": "2026-10-29",
+   "godz": "07:51",
+   "kat": "Poprawka",
+   "opis": "Zgodne liczenie zużycia dziennego na wszystkich wykresach"
+  },
+  {
+   "v": "v1.0.0-beta418",
+   "data": "2026-10-28",
+   "godz": "13:14",
+   "kat": "Nowość",
+   "opis": "Nazwa SIHOS17 i link do strony w stopce menu"
+  },
+  {
+   "v": "v1.0.0-beta417",
+   "data": "2026-10-28",
+   "godz": "11:11",
+   "kat": "Poprawka",
+   "opis": "Nowy adres w kodzie QR na ekranie startowym"
+  },
+  {
+   "v": "v1.0.0-beta416",
+   "data": "2026-10-28",
+   "godz": "10:28",
+   "kat": "Poprawka",
+   "opis": "Poprawiony wskaźnik zasięgu w zakładce Liczniki"
+  },
+  {
+   "v": "v1.0.0-beta415",
+   "data": "2026-10-28",
+   "godz": "10:04",
+   "kat": "Nowość",
+   "opis": "Zakładka Liczniki w nowym układzie"
+  },
+  {
+   "v": "v1.0.0-beta414",
+   "data": "2026-10-28",
+   "godz": "09:05",
+   "kat": "Nowość",
+   "opis": "Zakładka Logi w nowym układzie"
+  },
+  {
+   "v": "v1.0.0-beta413",
+   "data": "2026-10-28",
+   "godz": "08:40",
+   "kat": "Nowość",
+   "opis": "Zakładka System w nowym układzie"
+  },
+  {
+   "v": "v1.0.0-beta412",
+   "data": "2026-10-27",
+   "godz": "13:16",
+   "kat": "Nowość",
+   "opis": "Jedna karta aktualizacji z GitHuba"
+  },
+  {
+   "v": "v1.0.0-beta411",
+   "data": "2026-10-27",
+   "godz": "13:01",
+   "kat": "Nowość",
+   "opis": "Powiadomienie o nowej wersji oficjalnej"
+  },
+  {
+   "v": "v1.0.0-beta410",
+   "data": "2026-10-27",
+   "godz": "12:11",
+   "kat": "Nowość",
+   "opis": "Aktualizacja z GitHuba ze wznawianiem przerwanego pobierania"
+  },
+  {
+   "v": "v1.0.0-beta408",
+   "data": "2026-10-27",
+   "godz": "09:24",
+   "kat": "Nowość",
+   "opis": "Rozliczenie strefowe T1/T2 na karcie licznika energii"
+  },
+  {
+   "v": "v1.0.0-beta407",
+   "data": "2026-10-26",
+   "godz": "21:52",
+   "kat": "Nowość",
+   "opis": "Wodomierze BMETERS: wybór zimna lub ciepła woda"
+  },
+  {
+   "v": "v1.0.0-beta406",
+   "data": "2026-10-26",
+   "godz": "21:14",
+   "kat": "Nowość",
+   "opis": "Odczyt wodomierzy BMETERS (RFM-TX1.1, Hydrodigit): bateria, stan na koniec miesiąca, alarmy"
+  },
+  {
+   "v": "v1.0.0-beta405",
+   "data": "2026-10-22",
+   "godz": "11:33",
+   "kat": "Poprawka",
+   "opis": "Poprawiony opis przycisku przewijania stron wyświetlacza e-ink"
+  },
+  {
+   "v": "v1.0.0-beta404",
+   "data": "2026-10-22",
+   "godz": "10:26",
+   "kat": "Nowość",
+   "opis": "Logowanie do panelu hasłem"
+  },
+  {
+   "v": "v1.0.0-beta403",
+   "data": "2026-10-19",
+   "godz": "09:22",
+   "kat": "Nowość",
+   "opis": "Nowe menu boczne i górna belka"
+  },
+  {
+   "v": "v1.0.0-beta402",
+   "data": "2026-10-16",
+   "godz": "13:41",
+   "kat": "Poprawka",
+   "opis": "Zużycie na dashboardzie zawsze widoczne"
+  },
+  {
+   "v": "v1.0.0-beta401",
+   "data": "2026-10-16",
+   "godz": "13:04",
+   "kat": "Poprawka",
+   "opis": "Wymiary dashboardu dopasowane do projektu"
+  },
+  {
+   "v": "v1.0.0-beta400",
+   "data": "2026-10-16",
+   "godz": "12:49",
+   "kat": "Poprawka",
+   "opis": "Dashboard na całą szerokość strony"
+  },
+  {
+   "v": "v1.0.0-beta399",
+   "data": "2026-10-16",
+   "godz": "12:31",
+   "kat": "Poprawka",
+   "opis": "Poprawione wymiary kart dashboardu"
+  },
+  {
+   "v": "v1.0.0-beta398",
+   "data": "2026-10-16",
+   "godz": "11:02",
+   "kat": "Poprawka",
+   "opis": "Poprawki układu nowego dashboardu"
+  },
+  {
+   "v": "v1.0.0-beta397",
+   "data": "2026-10-16",
+   "godz": "10:24",
+   "kat": "Nowość",
+   "opis": "Nowy wygląd dashboardu"
+  },
+  {
+   "v": "v1.0.0-beta396",
+   "data": "2026-10-15",
+   "godz": "07:47",
+   "kat": "Nowość",
+   "opis": "Zużycie z dziś, wczoraj i przedwczoraj"
+  },
+  {
+   "v": "v1.0.0-beta395",
+   "data": "2026-10-12",
+   "godz": "10:24",
+   "kat": "Nowość",
+   "opis": "Szybsze wczytywanie historii z poprzednich dni"
+  },
+  {
+   "v": "v1.0.0-beta394",
+   "data": "2026-10-12",
+   "godz": "09:59",
+   "kat": "Nowość",
+   "opis": "Ręczne ustawienie adresu IP"
+  },
+  {
+   "v": "v1.0.0-beta393",
+   "data": "2026-10-01",
+   "godz": "20:29",
+   "kat": "Nowość",
+   "opis": "E-ink pokazuje tylko liczniki przypięte do dashboardu"
+  },
+  {
+   "v": "v1.0.0-beta392",
+   "data": "2026-10-01",
+   "godz": "10:33",
+   "kat": "Nowość",
+   "opis": "Wszystkie pola licznika Elgama GAMA 350: taryfy, produkcja, moc, napięcia"
+  },
+  {
+   "v": "v1.0.0-beta391",
+   "data": "2026-10-01",
+   "godz": "08:28",
+   "kat": "Poprawka",
+   "opis": "Licznik gazu z właściwą klasą w Home Assistant; nowy opis integracji ESPHome"
+  },
+  {
+   "v": "v1.0.0-beta390",
+   "data": "2026-10-01",
+   "godz": "07:24",
+   "kat": "Nowość",
+   "opis": "Integracja z Home Assistant przez API ESPHome"
+  },
+  {
+   "v": "v1.0.0-beta389",
+   "data": "2026-09-30",
+   "godz": "13:15",
+   "kat": "Nowość",
+   "opis": "MQTT publikuje tylko pola z dashboardu i historii"
+  },
+  {
+   "v": "v1.0.0-beta388",
+   "data": "2026-09-30",
+   "godz": "12:45",
+   "kat": "Nowość",
+   "opis": "Test publikacji MQTT"
+  },
+  {
+   "v": "v1.0.0-beta387",
+   "data": "2026-09-24",
+   "godz": "10:31",
+   "kat": "Poprawka",
+   "opis": "Liczniki nadające bez szyfrowania nie są już oznaczane jako wymagające klucza AES"
+  },
+  {
+   "v": "v1.0.0-beta386",
+   "data": "2026-09-22",
+   "godz": "22:36",
+   "kat": "Nowość",
+   "opis": "Pola podzielnika kosztów ogrzewania można przypiąć do dashboardu i historii"
+  },
+  {
+   "v": "v1.0.0-beta385",
+   "data": "2026-09-22",
+   "godz": "22:05",
+   "kat": "Poprawka",
+   "opis": "Przywrócony odczyt wodomierzy Techem MK Radio 4, utracony w beta384"
+  },
+  {
+   "v": "v1.0.0-beta384",
+   "data": "2026-09-22",
+   "godz": "21:44",
+   "kat": "Nowość",
+   "opis": "Podzielniki kosztów ogrzewania Techem FHKV data III: jednostki i temperatury"
+  },
+  {
+   "v": "v1.0.0-beta383",
+   "data": "2026-09-22",
+   "godz": "20:52",
+   "kat": "Nowość",
+   "opis": "Odczyt nowszych wersji wodomierzy Techem MK Radio 4"
+  },
+  {
+   "v": "v1.0.0-beta382",
+   "data": "2026-09-12",
+   "godz": "21:38",
+   "kat": "Poprawka",
+   "opis": "Kalendarz zamyka się kliknięciem poza okienkiem"
+  },
+  {
+   "v": "v1.0.0-beta381",
+   "data": "2026-09-12",
+   "godz": "21:27",
+   "kat": "Poprawka",
+   "opis": "Suwaki jasności diod pokazują właściwą wartość"
+  },
+  {
+   "v": "v1.0.0-beta380",
+   "data": "2026-09-12",
+   "godz": "20:53",
+   "kat": "Stabilność",
+   "opis": "Około 50 KB więcej wolnej pamięci RAM"
+  },
+  {
+   "v": "v1.0.0-beta379",
+   "data": "2026-09-11",
+   "godz": "20:53",
+   "kat": "Poprawka",
+   "opis": "Opisy pól pod wykresem w formie krótkiej instrukcji"
+  },
+  {
+   "v": "v1.0.0-beta378",
+   "data": "2026-09-11",
+   "godz": "11:33",
+   "kat": "Stabilność",
+   "opis": "Odbiór radiowy nie czeka na zapis historii i MQTT – mniej zgubionych ramek"
+  },
+  {
+   "v": "v1.0.0-beta377",
+   "data": "2026-09-10",
+   "godz": "21:27",
+   "kat": "Nowość",
+   "opis": "Krótki opis wybranego pola w historii"
+  },
+  {
+   "v": "v1.0.0-beta376",
+   "data": "2026-09-10",
+   "godz": "21:17",
+   "kat": "Nowość",
+   "opis": "Wykresy pokazują wartości ujemne, z linią zera"
+  },
+  {
+   "v": "v1.0.0-beta375",
+   "data": "2026-09-09",
+   "godz": "21:24",
+   "kat": "Nowość",
+   "opis": "Współczynnik mocy cos φ i tg φ dla liczników energii (panel, historia, MQTT)"
+  },
+  {
+   "v": "v1.0.0-beta374",
+   "data": "2026-09-08",
+   "godz": "21:15",
+   "kat": "Nowość",
+   "opis": "Pasek postępu przy wgrywaniu firmware z pliku"
+  },
+  {
+   "v": "v1.0.0-beta373",
+   "data": "2026-09-08",
+   "godz": "20:59",
+   "kat": "Stabilność",
+   "opis": "Aktualizacja z GitHuba bez błędów braku pamięci"
+  },
+  {
+   "v": "v1.0.0-beta372",
+   "data": "2026-09-08",
+   "godz": "20:47",
+   "kat": "Poprawka",
+   "opis": "E-ink: moc bierna tylko w panelu, wybór pól dashboardu nie zmienia ekranu"
+  },
+  {
+   "v": "v1.0.0-beta371",
+   "data": "2026-09-08",
+   "godz": "20:20",
+   "kat": "Poprawka",
+   "opis": "E-ink: przycisk BOOT nie restartuje już modułu przy przełączaniu stron"
+  },
+  {
+   "v": "v1.0.0-beta370",
+   "data": "2026-09-08",
+   "godz": "11:36",
+   "kat": "Nowość",
+   "opis": "Wykresy mocy i napięć pokazują też najwyższe wartości z każdych 5 minut"
+  },
+  {
+   "v": "v1.0.0-beta368",
+   "data": "2026-09-08",
+   "godz": "07:21",
+   "kat": "Poprawka",
+   "opis": "E-ink: stała kolejność pól – moc, prąd i napięcie L1–L3"
+  },
+  {
+   "v": "v1.0.0-beta367",
+   "data": "2026-09-07",
+   "godz": "21:36",
+   "kat": "Nowość",
+   "opis": "Nowy panel boczny z przełącznikiem motywu ciemny/jasny"
+  },
+  {
+   "v": "v1.0.0-beta366",
+   "data": "2026-09-07",
+   "godz": "21:04",
+   "kat": "Nowość",
+   "opis": "E-ink pokazuje tylko pola wybrane przez użytkownika"
+  },
+  {
+   "v": "v1.0.0-beta365",
+   "data": "2026-09-07",
+   "godz": "12:19",
+   "kat": "Nowość",
+   "opis": "Opis krzywej 5-minutowej pod wykresem dnia"
+  },
+  {
+   "v": "v1.0.0-beta364",
+   "data": "2026-09-07",
+   "godz": "08:20",
+   "kat": "Stabilność",
+   "opis": "Tryb AP nie zalewa logów ostrzeżeniami Wi-Fi"
+  },
+  {
+   "v": "v1.0.0-beta363",
+   "data": "2026-09-07",
+   "godz": "08:10",
+   "kat": "Poprawka",
+   "opis": "Liczniki spoza konfiguracji (Techem, OP-041A) z właściwym typem i ikoną"
+  },
+  {
+   "v": "v1.0.0-beta362",
+   "data": "2026-09-05",
+   "godz": "23:39",
+   "kat": "Nowość",
+   "opis": "Historia do 10 lat zamiast 2; po zapełnieniu pamięci nadpisywane są najstarsze dane"
+  },
+  {
+   "v": "v1.0.0-beta361",
+   "data": "2026-09-05",
+   "godz": "22:44",
+   "kat": "Poprawka",
+   "opis": "Kalendarz wyszarza dni sprzed pierwszego odczytu"
+  },
+  {
+   "v": "v1.0.0-beta360",
+   "data": "2026-09-05",
+   "godz": "21:45",
+   "kat": "Poprawka",
+   "opis": "Kopia zapasowa przeniesiona pod Logi w zakładce System"
+  },
+  {
+   "v": "v1.0.0-beta359",
+   "data": "2026-09-05",
+   "godz": "21:30",
+   "kat": "Nowość",
+   "opis": "Przyciski „Następna strona” i „Pełne odświeżenie” dla wyświetlacza e-ink"
+  },
+  {
+   "v": "v1.0.0-beta358",
+   "data": "2026-09-05",
+   "godz": "21:19",
+   "kat": "Nowość",
+   "opis": "Pasmo i kanał Wi-Fi obok nazwy sieci"
+  },
+  {
+   "v": "v1.0.0-beta357",
+   "data": "2026-09-05",
+   "godz": "21:07",
+   "kat": "Nowość",
+   "opis": "Ustawienia w zakładce System zapisują się same, bez przycisku Zapisz"
+  },
+  {
+   "v": "v1.0.0-beta356",
+   "data": "2026-09-04",
+   "godz": "22:03",
+   "kat": "Poprawka",
+   "opis": "Przełącznik „Dashboard” przy polu steruje kafelkami; poprawne nazwy producentów"
+  },
+  {
+   "v": "v1.0.0-beta354",
+   "data": "2026-09-04",
+   "godz": "21:32",
+   "kat": "Poprawka",
+   "opis": "Błędny klucz AES zgłaszany przy liczniku zamiast fałszywego statusu OK"
+  },
+  {
+   "v": "v1.0.0-beta353",
+   "data": "2026-09-04",
+   "godz": "21:03",
+   "kat": "Nowość",
+   "opis": "Kolumna ze stanem licznika w zakładce Liczniki"
+  },
+  {
+   "v": "v1.0.0-beta352",
+   "data": "2026-09-04",
+   "godz": "20:36",
+   "kat": "Nowość",
+   "opis": "E-ink: dzień tygodnia nad datą na stronie zegara"
+  },
+  {
+   "v": "v1.0.0-beta351",
+   "data": "2026-09-04",
+   "godz": "12:16",
+   "kat": "Stabilność",
+   "opis": "Archiwum godzinowe nie rośnie przy każdej ramce – mniej zapisów do pamięci"
+  },
+  {
+   "v": "v1.0.0-beta350",
+   "data": "2026-09-04",
+   "godz": "09:58",
+   "kat": "Poprawka",
+   "opis": "Słupki godzinowe nie są już zerowane przez powtórzone wpisy archiwum"
+  },
+  {
+   "v": "v1.0.0-beta349",
+   "data": "2026-09-04",
+   "godz": "09:17",
+   "kat": "Poprawka",
+   "opis": "Poprawne liczenie zużycia w pierwszej dobie zapisu historii"
+  },
+  {
+   "v": "v1.0.0-beta348",
+   "data": "2026-09-04",
+   "godz": "08:43",
+   "kat": "Poprawka",
+   "opis": "Zużycie w historii nie pokazuje już 0 aż do restartu modułu"
+  },
+  {
+   "v": "v1.0.0-beta347",
+   "data": "2026-09-04",
+   "godz": "08:02",
+   "kat": "Poprawka",
+   "opis": "Historia: właściwe pole domyślne dla liczników bez klucza AES, równiejsze ładowanie wykresów"
+  },
+  {
+   "v": "v1.0.0-beta346",
+   "data": "2026-09-04",
+   "godz": "07:07",
+   "kat": "Poprawka",
+   "opis": "Przypięcie licznika do dashboardu włącza zapis jego historii"
+  },
+  {
+   "v": "v1.0.0-beta345",
+   "data": "2026-09-03",
+   "godz": "21:47",
+   "kat": "Nowość",
+   "opis": "E-ink: strona zegara z godziną i datą"
+  },
+  {
+   "v": "v1.0.0-beta344",
+   "data": "2026-09-03",
+   "godz": "20:58",
+   "kat": "Poprawka",
+   "opis": "„Wymaż listę” zostawia tylko liczniki przypięte do dashboardu"
+  },
+  {
+   "v": "v1.0.0-beta343",
+   "data": "2026-09-03",
+   "godz": "20:45",
+   "kat": "Poprawka",
+   "opis": "Sortowanie w zakładce Liczniki aktualne przy każdej nowej ramce"
+  },
+  {
+   "v": "v1.0.0-beta342",
+   "data": "2026-09-03",
+   "godz": "13:09",
+   "kat": "Poprawka",
+   "opis": "Poprawione marginesy zakładki Logi"
+  },
+  {
+   "v": "v1.0.0-beta341",
+   "data": "2026-09-03",
+   "godz": "12:29",
+   "kat": "Poprawka",
+   "opis": "Statusy Wi-Fi, diod i zegara pokazują rzeczywisty stan"
+  },
+  {
+   "v": "v1.0.0-beta340",
+   "data": "2026-09-03",
+   "godz": "11:21",
+   "kat": "Poprawka",
+   "opis": "Wyrównane przełączniki w zakładce System; wersja przy aktualizacji odczytywana z modułu"
+  },
+  {
+   "v": "v1.0.0-beta339",
+   "data": "2026-09-03",
+   "godz": "10:19",
+   "kat": "Poprawka",
+   "opis": "Data kompilacji w czasie lokalnym i po polsku"
+  },
+  {
+   "v": "v1.0.0-beta338",
+   "data": "2026-09-03",
+   "godz": "10:00",
+   "kat": "Nowość",
+   "opis": "Aktualizacja przez internet trwa kilkanaście sekund zamiast ok. 3 minut"
+  },
+  {
+   "v": "v1.0.0-beta337",
+   "data": "2026-09-03",
+   "godz": "08:50",
+   "kat": "Poprawka",
+   "opis": "MQTT: rzeczywisty status w panelu, dobowy licznik wiadomości zerowany o północy"
+  },
+  {
+   "v": "v1.0.0-beta336",
+   "data": "2026-09-03",
+   "godz": "08:28",
+   "kat": "Poprawka",
+   "opis": "Prawdziwy rozmiar oprogramowania i poprawny procent pamięci RAM w zakładce System"
+  },
+  {
+   "v": "v1.0.0-beta335",
+   "data": "2026-09-03",
+   "godz": "07:20",
+   "kat": "Poprawka",
+   "opis": "Zakładka System wypełnia całą szerokość okna"
+  },
+  {
+   "v": "v1.0.0-beta334",
+   "data": "2026-09-02",
+   "godz": "22:48",
+   "kat": "Nowość",
+   "opis": "Zakładka Liczniki: wybór pól na dashboard i do historii, klucz AES przy liczniku"
+  },
+  {
+   "v": "v1.0.0-beta333",
+   "data": "2026-09-02",
+   "godz": "11:37",
+   "kat": "Poprawka",
+   "opis": "Zakładka System w dwóch kolumnach równej wysokości"
+  },
+  {
+   "v": "v1.0.0-beta332",
+   "data": "2026-09-02",
+   "godz": "11:24",
+   "kat": "Poprawka",
+   "opis": "Odświeżony wygląd zakładki System"
+  },
+  {
+   "v": "v1.0.0-beta331",
+   "data": "2026-09-02",
+   "godz": "09:44",
+   "kat": "Nowość",
+   "opis": "Wykres 5-minutowy dla wszystkich dni, nie tylko dziś i wczoraj"
+  },
+  {
+   "v": "v1.0.0-beta330",
+   "data": "2026-09-01",
+   "godz": "20:56",
+   "kat": "Poprawka",
+   "opis": "Wykres mocy dla starszych dni nie jest już pusty"
+  },
+  {
+   "v": "v1.0.0-beta329",
+   "data": "2026-09-01",
+   "godz": "12:12",
+   "kat": "Poprawka",
+   "opis": "Wykres mocy z wczoraj wygląda tak samo jak dzisiejszy"
+  },
+  {
+   "v": "v1.0.0-beta328",
+   "data": "2026-08-31",
+   "godz": "21:34",
+   "kat": "Nowość",
+   "opis": "Dymek z wartością na wykresie słupkowym, działa też na ekranie dotykowym"
+  },
+  {
+   "v": "v1.0.0-beta327",
+   "data": "2026-08-28",
+   "godz": "07:12",
+   "kat": "Nowość",
+   "opis": "Karta „Wykryte liczniki” z czyszczeniem listy – dla inkasenta"
+  },
+  {
+   "v": "v1.0.0-beta326",
+   "data": "2026-08-27",
+   "godz": "09:18",
+   "kat": "Nowość",
+   "opis": "Nowy wygląd zakładki System"
+  },
+  {
+   "v": "v1.0.0-beta325",
+   "data": "2026-08-27",
+   "godz": "08:14",
+   "kat": "Nowość",
+   "opis": "Sterowanie diodami LED zebrane w jednej tabeli"
+  },
+  {
+   "v": "v1.0.0-beta324",
+   "data": "2026-08-25",
+   "godz": "13:40",
+   "kat": "Nowość",
+   "opis": "Wykres mocy co 5 minut dla dziś i wczoraj; pobieranie aktualizacji w częściach"
+  },
+  {
+   "v": "v1.0.0-beta323",
+   "data": "2026-08-25",
+   "godz": "12:06",
+   "kat": "Stabilność",
+   "opis": "Sprawdzanie sumy kontrolnej odebranych ramek (ostrzeżenie w logu)"
+  },
+  {
+   "v": "v1.0.0-beta322",
+   "data": "2026-08-25",
+   "godz": "07:57",
+   "kat": "Stabilność",
+   "opis": "Pliki historii z sumą kontrolną i automatycznym przeniesieniem starszych danych"
+  },
+  {
+   "v": "v1.0.0-beta321",
+   "data": "2026-08-25",
+   "godz": "07:39",
+   "kat": "Stabilność",
+   "opis": "Zabezpieczenie panelu i aktualizacji przed błędnymi danymi; bezpieczny zapis przy zaniku zasilania"
+  },
+  {
+   "v": "v1.0.0-beta318",
+   "data": "2026-08-24",
+   "godz": "13:37",
+   "kat": "Stabilność",
+   "opis": "Stabilność: zmiana czasu letniego, odzyskiwanie radia, powrót do sieci Wi-Fi"
+  },
+  {
+   "v": "v1.0.0-beta317",
+   "data": "2026-08-24",
+   "godz": "10:29",
+   "kat": "Nowość",
+   "opis": "Pasek statusu z datą, trybem pracy i stanem MQTT"
+  },
+  {
+   "v": "v1.0.0-beta315",
+   "data": "2026-08-23",
+   "godz": "22:08",
+   "kat": "Poprawka",
+   "opis": "MQTT: jednostki zgodne z Home Assistant i mniej wiadomości"
+  },
+  {
+   "v": "v1.0.0-beta314",
+   "data": "2026-08-23",
+   "godz": "21:21",
+   "kat": "Nowość",
+   "opis": "Integracja MQTT z automatycznym wykrywaniem w Home Assistant"
+  },
+  {
+   "v": "v1.0.0-beta313",
+   "data": "2026-08-19",
+   "godz": "21:07",
+   "kat": "Poprawka",
+   "opis": "Poprawione odczyty liczników Techem w panelu"
+  },
+  {
+   "v": "v1.0.0-beta312",
+   "data": "2026-08-19",
+   "godz": "12:02",
+   "kat": "Nowość",
+   "opis": "Log ramek z numerem licznika i nazwą sterownika"
+  },
+  {
+   "v": "v1.0.0-beta311",
+   "data": "2026-08-19",
+   "godz": "11:17",
+   "kat": "Nowość",
+   "opis": "Rodzaj licznika na karcie, sekcje pogrupowane według jednostki"
+  },
+  {
+   "v": "v1.0.0-beta310",
+   "data": "2026-08-17",
+   "godz": "20:31",
+   "kat": "Stabilność",
+   "opis": "Panel nie obciąża modułu w trybie AP; stabilniejsza lista liczników"
+  },
+  {
+   "v": "v1.0.0-beta309",
+   "data": "2026-08-17",
+   "godz": "13:05",
+   "kat": "Nowość",
+   "opis": "Opisy osi i dymki na wykresach dla zakresu dat"
+  },
+  {
+   "v": "v1.0.0-beta308",
+   "data": "2026-08-17",
+   "godz": "12:39",
+   "kat": "Nowość",
+   "opis": "Wybór zakresu dat w kalendarzu historii"
+  },
+  {
+   "v": "v1.0.0-beta307",
+   "data": "2026-08-17",
+   "godz": "09:40",
+   "kat": "Poprawka",
+   "opis": "Przypięte liczniki, które chwilowo nie nadają, nadal widać w zakładce Liczniki"
+  },
+  {
+   "v": "v1.0.0-beta306",
+   "data": "2026-08-16",
+   "godz": "22:24",
+   "kat": "Nowość",
+   "opis": "Wgrywanie firmware z pliku działa także w trybie AP"
+  },
+  {
+   "v": "v1.0.0-beta305",
+   "data": "2026-08-16",
+   "godz": "22:05",
+   "kat": "Poprawka",
+   "opis": "Wykres nie zostaje pusty po chwilowym braku danych"
+  },
+  {
+   "v": "v1.0.0-beta303",
+   "data": "2026-08-16",
+   "godz": "21:35",
+   "kat": "Nowość",
+   "opis": "Rozpoznawanie rodzaju liczników Techem i pozostałych standardowych typów"
+  },
+  {
+   "v": "v1.0.0-beta302",
+   "data": "2026-08-16",
+   "godz": "21:22",
+   "kat": "Nowość",
+   "opis": "Panel korzysta z danych odczytanych przez moduł; miejsce na więcej liczników"
+  },
+  {
+   "v": "v1.0.0-beta301",
+   "data": "2026-08-16",
+   "godz": "21:00",
+   "kat": "Poprawka",
+   "opis": "Dashboard pokazuje stan liczników zapisany w module"
+  },
+  {
+   "v": "v1.0.0-beta300",
+   "data": "2026-08-15",
+   "godz": "23:19",
+   "kat": "Nowość",
+   "opis": "Moduł zapamiętuje czas ostatniego odczytu każdego licznika"
   }
  ]
 }

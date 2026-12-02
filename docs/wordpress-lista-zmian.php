@@ -3,10 +3,13 @@
  *
  * Wklej do wtyczki Code Snippets (bez linii z <?php). Dane bierze z pliku
  * docs/changelog.json w repo smartinhome/SIHOS17, który po każdym udanym
- * wydaniu uzupełnia GitHub Actions. Lista odświeża się co 6 godzin; gdy
- * GitHub nie odpowiada, pokazywana jest ostatnia pobrana wersja.
+ * wydaniu uzupełnia GitHub Actions. Lista odświeża się co 3 godziny, a
+ * LiteSpeed trzyma tę jedną stronę w cache też tylko 3 godziny (zamiast 7 dni),
+ * więc nowa wersja pojawia się najpóźniej po ok. 6 godzinach. Gdy GitHub nie
+ * odpowiada, pokazywana jest ostatnia pobrana wersja.
  * Natychmiastowe odświeżenie: będąc zalogowanym jako administrator, otwórz
- * stronę produktu z dopiskiem ?sih_zm_odswiez=1 na końcu adresu.
+ * stronę produktu z dopiskiem ?sih_zm_odswiez=1 na końcu adresu (pobiera
+ * listę od nowa i czyści cache LiteSpeed tej strony).
  */
 
 if ( ! defined( 'SIH_ZM_PRODUKT' ) ) {
@@ -18,6 +21,7 @@ if ( ! defined( 'SIH_ZM_PRODUKT' ) ) {
 function sih_zm_dane() {
 	if ( isset( $_GET['sih_zm_odswiez'] ) && current_user_can( 'manage_options' ) ) {
 		delete_transient( 'sih_zm_dane' );
+		do_action( 'litespeed_purge_post', SIH_ZM_PRODUKT ); // kopia dla gości też od nowa
 	}
 	$d = get_transient( 'sih_zm_dane' );
 	if ( false !== $d ) {
@@ -27,7 +31,7 @@ function sih_zm_dane() {
 	if ( ! is_wp_error( $r ) && 200 === (int) wp_remote_retrieve_response_code( $r ) ) {
 		$j = json_decode( wp_remote_retrieve_body( $r ), true );
 		if ( is_array( $j ) && ! empty( $j['wersje'] ) && is_array( $j['wersje'] ) ) {
-			set_transient( 'sih_zm_dane', $j['wersje'], 6 * HOUR_IN_SECONDS );
+			set_transient( 'sih_zm_dane', $j['wersje'], 3 * HOUR_IN_SECONDS );
 			update_option( 'sih_zm_zapas', $j['wersje'], false );
 			return $j['wersje'];
 		}
@@ -60,13 +64,12 @@ function sih_zm_data( $iso ) {
 }
 
 function sih_zm_wiersz( $w, $kat, $najnowsza ) {
-	$wyd = ! isset( $w['wydana'] ) || false !== $w['wydana'];
-	$k   = $wyd && isset( $w['kat'], $kat[ $w['kat'] ] ) ? $kat[ $w['kat'] ] : 'off';
+	$k   = isset( $w['kat'], $kat[ $w['kat'] ] ) ? $kat[ $w['kat'] ] : 'inne';
 	$v   = (string) $w['v'];
 	$num = preg_replace( '/^v\d+\.\d+\.\d+-/', '', $v );   // v1.0.0-beta451 -> beta451
 	$h   = '<div class="sih-zm-r k-' . esc_attr( $k ) . '">';
 	$h  .= '<span class="sih-zm-ver" title="' . esc_attr( $v ) . '">' . esc_html( $num ) . '</span>';
-	$h  .= '<span class="sih-zm-tag">' . esc_html( $wyd ? ( $w['kat'] ?? '' ) : 'nie wydana' ) . '</span>';
+	$h  .= '<span class="sih-zm-tag">' . esc_html( $w['kat'] ?? '' ) . '</span>';
 	$h  .= '<span class="sih-zm-tx">' . esc_html( $w['opis'] ?? '' ) . '</span>';
 	if ( $najnowsza ) {
 		$h .= '<span class="sih-zm-new">najnowsza</span>';
@@ -76,6 +79,8 @@ function sih_zm_wiersz( $w, $kat, $najnowsza ) {
 }
 
 function sih_zm_zakladka() {
+	// LiteSpeed: ta strona w cache 3 h zamiast 7 dni (bez LiteSpeed nic nie robi).
+	do_action( 'litespeed_control_set_ttl', 3 * HOUR_IN_SECONDS );
 	$lista = sih_zm_dane();
 	if ( empty( $lista ) ) {
 		echo '<p>Lista zmian jest chwilowo niedostępna.</p>';
@@ -88,9 +93,11 @@ function sih_zm_zakladka() {
 		if ( ! is_array( $w ) || empty( $w['v'] ) || empty( $w['data'] ) ) {
 			continue;
 		}
+		if ( isset( $w['wydana'] ) && false === $w['wydana'] ) {
+			continue;   // nieudana kompilacja - wersji nie było do pobrania
+		}
 		$dni[ (string) $w['data'] ][] = $w;
-		$wyd = ! isset( $w['wydana'] ) || false !== $w['wydana'];
-		if ( $wyd && isset( $w['kat'], $kat[ $w['kat'] ] ) ) {
+		if ( isset( $w['kat'], $kat[ $w['kat'] ] ) ) {
 			$licz[ $kat[ $w['kat'] ] ]++;
 		}
 	}
@@ -127,9 +134,9 @@ function sih_zm_zakladka() {
 /* Kolory przez zmienne: jasne domyslnie, ciemne gdy Blocksy ustawi
    data-color-mode="dark" (przelacznik motywu w naglowku strony). */
 .sih-zm{--zm-tx:#18181b;--zm-mu:#71717a;--zm-sl:#a1a1aa;--zm-l:#e4e4e7;--zm-l2:#f0f0f2;--zm-bg:#fff;--zm-page:var(--theme-palette-color-7,#fff);--zm-chip:#f4f4f5;--zm-chip-tx:#3f3f46;--zm-ver:#f4f4f5;--zm-on:#18181b;--zm-on-tx:#fff;--zm-dot:#a1a1aa;
---zm-n:#0f8a43;--zm-nb:#e3f7eb;--zm-p:#0466c8;--zm-pb:#e4f0fd;--zm-s:#a8650a;--zm-sb:#fdf1dc;--zm-x:#b3123f;--zm-xb:#fde6ec;font-size:15px}
+--zm-n:#0f8a43;--zm-nb:#e3f7eb;--zm-p:#0466c8;--zm-pb:#e4f0fd;--zm-s:#a8650a;--zm-sb:#fdf1dc;font-size:15px}
 [data-color-mode*="dark"] .sih-zm{--zm-tx:#e6ebf0;--zm-mu:#8b98a6;--zm-sl:#66737f;--zm-l:#2c3946;--zm-l2:#26323d;--zm-bg:#212c36;--zm-chip:#212c36;--zm-chip-tx:#c9d2db;--zm-ver:#2a3642;--zm-on:#e6ebf0;--zm-on-tx:#141b22;--zm-dot:#66737f;
---zm-n:#3ddc84;--zm-nb:rgba(23,201,100,.15);--zm-p:#6cb2ff;--zm-pb:rgba(4,133,247,.18);--zm-s:#f5b54a;--zm-sb:rgba(245,165,36,.16);--zm-x:#ff6b8f;--zm-xb:rgba(243,18,96,.15)}
+--zm-n:#3ddc84;--zm-nb:rgba(23,201,100,.15);--zm-p:#6cb2ff;--zm-pb:rgba(4,133,247,.18);--zm-s:#f5b54a;--zm-sb:rgba(245,165,36,.16)}
 .sih-zm-lead{margin:0 0 16px;color:var(--zm-mu)}
 .sih-zm-chips{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 22px}
 .sih-zm-fc{height:34px;padding:0 14px;border-radius:999px;border:1px solid var(--zm-l);background:var(--zm-chip);color:var(--zm-chip-tx);font:inherit;font-size:13px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;min-height:0;box-shadow:none}
@@ -154,9 +161,6 @@ function sih_zm_zakladka() {
 .k-nowosc .sih-zm-tag{color:var(--zm-n);background:var(--zm-nb)}
 .k-poprawka .sih-zm-tag{color:var(--zm-p);background:var(--zm-pb)}
 .k-stabilnosc .sih-zm-tag{color:var(--zm-s);background:var(--zm-sb)}
-.k-off .sih-zm-tag{color:var(--zm-x);background:var(--zm-xb)}
-.k-off .sih-zm-tx,.k-off .sih-zm-ver{color:var(--zm-sl)}
-.k-off .sih-zm-tx{text-decoration:line-through}
 .sih-zm-tx{flex:1;min-width:0;line-height:1.4}
 .sih-zm-new{font-size:11.5px;font-weight:600;color:#fff;background:#17c964;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .sih-zm-tm{font-size:12px;color:var(--zm-sl);font-variant-numeric:tabular-nums;flex-shrink:0}

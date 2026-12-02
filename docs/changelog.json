@@ -1,0 +1,231 @@
+{
+ "produkt": "SIHOS17",
+ "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
+ "wersje": [
+  {
+   "v": "v1.0.0-beta451",
+   "data": "2026-11-30",
+   "godz": "11:32",
+   "kat": "Poprawka",
+   "opis": "Cos φ liczony z mocy wypadkowej przy fotowoltaice"
+  },
+  {
+   "v": "v1.0.0-beta450",
+   "data": "2026-11-30",
+   "godz": "08:40",
+   "kat": "Poprawka",
+   "opis": "GAMA 350: limit mocy 70 kW nie jest już pokazywany jako moc czynna"
+  },
+  {
+   "v": "v1.0.0-beta449",
+   "data": "2026-11-30",
+   "godz": "06:54",
+   "kat": "Poprawka",
+   "opis": "Krótsze opisy pogody na e-inku – nie wchodzą na linię"
+  },
+  {
+   "v": "v1.0.0-beta448",
+   "data": "2026-11-27",
+   "godz": "07:23",
+   "kat": "Poprawka",
+   "opis": "Wyrównanie tekstu na stronie pogody"
+  },
+  {
+   "v": "v1.0.0-beta447",
+   "data": "2026-11-26",
+   "godz": "14:16",
+   "kat": "Nowość",
+   "opis": "Pogoda na wyświetlaczu e-ink (Open-Meteo, domyślnie wyłączona)"
+  },
+  {
+   "v": "v1.0.0-beta446",
+   "data": "2026-11-26",
+   "godz": "",
+   "kat": "Nowość",
+   "opis": "Pogoda na wyświetlaczu e-ink – błąd kompilacji, wydana w beta447",
+   "wydana": false
+  },
+  {
+   "v": "v1.0.0-beta445",
+   "data": "2026-11-25",
+   "godz": "13:16",
+   "kat": "Nowość",
+   "opis": "Obciążenie procesora w zakładce System"
+  },
+  {
+   "v": "v1.0.0-beta444",
+   "data": "2026-11-25",
+   "godz": "12:47",
+   "kat": "Poprawka",
+   "opis": "Porządki po przejściu na LittleFS"
+  },
+  {
+   "v": "v1.0.0-beta443",
+   "data": "2026-11-23",
+   "godz": "22:07",
+   "kat": "Nowość",
+   "opis": "Historia na LittleFS: pliki miesięczne i tygodniowe, przeniesienie z SPIFFS"
+  },
+  {
+   "v": "v1.0.0-beta442",
+   "data": "2026-11-23",
+   "godz": "21:11",
+   "kat": "Stabilność",
+   "opis": "Pełna kopia historii z wykresami 5-minutowymi i bezpieczne przywracanie"
+  },
+  {
+   "v": "v1.0.0-beta441",
+   "data": "2026-11-23",
+   "godz": "14:25",
+   "kat": "Stabilność",
+   "opis": "Odbudowa systemu plików z kopii i ostrzeżenie w panelu"
+  },
+  {
+   "v": "v1.0.0-beta440",
+   "data": "2026-11-23",
+   "godz": "14:13",
+   "kat": "Stabilność",
+   "opis": "Mniej zapisów historii i automatyczny tryb awaryjny"
+  },
+  {
+   "v": "v1.0.0-beta439",
+   "data": "2026-11-23",
+   "godz": "13:45",
+   "kat": "Stabilność",
+   "opis": "Tryb awaryjny bez zapisu plików stanu"
+  },
+  {
+   "v": "v1.0.0-beta438",
+   "data": "2026-11-23",
+   "godz": "13:32",
+   "kat": "Stabilność",
+   "opis": "Jednorazowa naprawa systemu plików przy starcie"
+  },
+  {
+   "v": "v1.0.0-beta437",
+   "data": "2026-11-23",
+   "godz": "13:17",
+   "kat": "Stabilność",
+   "opis": "Radio nie zawiesza modułu, gdy CC1101 nie odpowiada"
+  },
+  {
+   "v": "v1.0.0-beta436",
+   "data": "2026-11-23",
+   "godz": "12:37",
+   "kat": "Stabilność",
+   "opis": "Strażnik zawieszenia modułu"
+  },
+  {
+   "v": "v1.0.0-beta435",
+   "data": "2026-11-23",
+   "godz": "11:38",
+   "kat": "Stabilność",
+   "opis": "Strażnik zawieszenia historii"
+  },
+  {
+   "v": "v1.0.0-beta434",
+   "data": "2026-11-23",
+   "godz": "10:52",
+   "kat": "Stabilność",
+   "opis": "Odzyskanie historii z archiwum i samonaprawa zapisu"
+  },
+  {
+   "v": "v1.0.0-beta433",
+   "data": "2026-11-06",
+   "godz": "12:42",
+   "kat": "Poprawka",
+   "opis": "Poprawka gubienia ramek przy odbiorze"
+  },
+  {
+   "v": "v1.0.0-beta432",
+   "data": "2026-11-06",
+   "godz": "08:17",
+   "kat": "Nowość",
+   "opis": "Odczyt wodomierzy Kamstrup flowIQ 2200"
+  },
+  {
+   "v": "v1.0.0-beta431",
+   "data": "2026-11-06",
+   "godz": "07:09",
+   "kat": "Poprawka",
+   "opis": "Poprawka wykrywania ramek bez CRC"
+  },
+  {
+   "v": "v1.0.0-beta430",
+   "data": "2026-11-06",
+   "godz": "06:52",
+   "kat": "Nowość",
+   "opis": "Odbiór liczników w trybie C1"
+  },
+  {
+   "v": "v1.0.0-beta429",
+   "data": "2026-11-04",
+   "godz": "06:58",
+   "kat": "Nowość",
+   "opis": "Stan licznika o 0:00 i 24:00 jako opcja w ustawieniach"
+  },
+  {
+   "v": "v1.0.0-beta428",
+   "data": "2026-11-04",
+   "godz": "06:45",
+   "kat": "Nowość",
+   "opis": "Stan licznika o 0:00 i 24:00 w widoku doby"
+  },
+  {
+   "v": "v1.0.0-beta427",
+   "data": "2026-11-02",
+   "godz": "12:13",
+   "kat": "Nowość",
+   "opis": "Udział taryfy T2 w procentach na wykresie 7 dni"
+  },
+  {
+   "v": "v1.0.0-beta426",
+   "data": "2026-11-02",
+   "godz": "07:22",
+   "kat": "Poprawka",
+   "opis": "Dashboard nie przewija się na górę przy odświeżaniu"
+  },
+  {
+   "v": "v1.0.0-beta425",
+   "data": "2026-11-02",
+   "godz": "06:37",
+   "kat": "Poprawka",
+   "opis": "Historia pamięta okres przy wejściu z karty"
+  },
+  {
+   "v": "v1.0.0-beta424",
+   "data": "2026-10-30",
+   "godz": "14:04",
+   "kat": "Stabilność",
+   "opis": "Powrót do sieci Wi-Fi po wyłączeniu routera"
+  },
+  {
+   "v": "v1.0.0-beta423",
+   "data": "2026-10-30",
+   "godz": "08:55",
+   "kat": "Nowość",
+   "opis": "Ustawianie kolejności kart na dashboardzie i e-inku"
+  },
+  {
+   "v": "v1.0.0-beta422",
+   "data": "2026-10-29",
+   "godz": "08:51",
+   "kat": "Poprawka",
+   "opis": "Poprawki wyglądu Logów, Liczników i Pamięci"
+  },
+  {
+   "v": "v1.0.0-beta421",
+   "data": "2026-10-29",
+   "godz": "08:33",
+   "kat": "Nowość",
+   "opis": "Zakładka Historia w układzie dashboardu"
+  },
+  {
+   "v": "v1.0.0-beta420",
+   "data": "2026-10-29",
+   "godz": "08:06",
+   "kat": "Poprawka",
+   "opis": "Poprawki konsoli i formatu liczb w Licznikach"
+  }
+ ]
+}

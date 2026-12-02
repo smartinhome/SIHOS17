@@ -85,3 +85,26 @@ jobs:
             https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/sih-wmbus-reader.bin
           files: dist/**/*.bin
           prerelease: ${{ contains(github.ref_name, 'beta') }}
+
+      - name: Dopisz wersje do listy zmian (docs/changelog.json)
+        # Lista zmian na stronie sklepu (WordPress) czyta ten plik z GitHuba.
+        # Commit tokenem Actions nie uruchamia kolejnego buildu ([skip ci]
+        # dla pewnosci). Petla: gdyby w tym czasie ktos wypchnal cos na main.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          OPIS="$(git log -1 --format=%s "$GITHUB_SHA")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          for i in 1 2 3; do
+            git fetch origin main
+            git checkout -B main origin/main
+            if [ ! -f docs/changelog.json ]; then echo "brak docs/changelog.json"; exit 0; fi
+            python3 .github/changelog_add.py "$TAG" "$OPIS"
+            git add docs/changelog.json
+            if git diff --cached --quiet; then exit 0; fi
+            git commit -m "Lista zmian: $TAG [skip ci]"
+            if git push origin main; then exit 0; fi
+            sleep 5
+          done
+          exit 1

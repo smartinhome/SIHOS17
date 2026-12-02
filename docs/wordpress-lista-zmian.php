@@ -65,10 +65,9 @@ function sih_zm_data( $iso ) {
 
 function sih_zm_wiersz( $w, $kat, $najnowsza ) {
 	$k   = isset( $w['kat'], $kat[ $w['kat'] ] ) ? $kat[ $w['kat'] ] : 'inne';
-	$v   = (string) $w['v'];
-	$num = preg_replace( '/^v\d+\.\d+\.\d+-/', '', $v );   // v1.0.0-beta451 -> beta451
+	$v   = (string) $w['v'];   // pełna nazwa jak tag na GitHubie, np. v1.0.0-beta451
 	$h   = '<div class="sih-zm-r k-' . esc_attr( $k ) . '">';
-	$h  .= '<span class="sih-zm-ver" title="' . esc_attr( $v ) . '">' . esc_html( $num ) . '</span>';
+	$h  .= '<span class="sih-zm-ver">' . esc_html( $v ) . '</span>';
 	$h  .= '<span class="sih-zm-tag">' . esc_html( $w['kat'] ?? '' ) . '</span>';
 	$h  .= '<span class="sih-zm-tx">' . esc_html( $w['opis'] ?? '' ) . '</span>';
 	if ( $najnowsza ) {
@@ -156,7 +155,7 @@ function sih_zm_zakladka() {
 .sih-zm-r{display:flex;align-items:center;gap:12px;padding:11px 14px;font-size:14px;border-top:1px solid var(--zm-l2)}
 .sih-zm-r:first-child{border-top:0}
 .sih-zm-r[hidden]{display:none}
-.sih-zm-ver{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:var(--zm-chip-tx);background:var(--zm-ver);border-radius:6px;padding:3px 8px;min-width:58px;text-align:center;flex-shrink:0}
+.sih-zm-ver{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:var(--zm-chip-tx);background:var(--zm-ver);border-radius:6px;padding:3px 8px;min-width:58px;text-align:center;flex-shrink:0;white-space:nowrap}
 .sih-zm-tag{font-size:11.5px;font-weight:600;border-radius:999px;padding:3px 9px;min-width:64px;text-align:center;flex-shrink:0}
 .k-nowosc .sih-zm-tag{color:var(--zm-n);background:var(--zm-nb)}
 .k-poprawka .sih-zm-tag{color:var(--zm-p);background:var(--zm-pb)}

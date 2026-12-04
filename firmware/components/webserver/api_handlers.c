@@ -4,6 +4,7 @@
 #include "sih_wd.h"
 #include "display_eink.h"
 #include <time.h>
+#include <ctype.h>   // beta453: isxdigit - dekodowanie id w eksporcie
 #include <sys/time.h>
 #include <errno.h>    // beta442: kontrola zapisu przy przywracaniu kopii
 #include <unistd.h>
@@ -238,6 +239,18 @@ static esp_err_t handle_history_export(httpd_req_t *req) {
             to = (uint32_t)strtoul(val, NULL, 10);
         if (httpd_query_key_value(query, "res", val, sizeof(val)) == ESP_OK)
             res = val[0];
+    }
+    // httpd_query_key_value nie dekoduje %XX - "56989134%3Amoc_kw" nie
+    // trafilby w zadne archiwum i eksport bylby pusty.
+    for (char *r = id, *w = id; ; r++, w++) {
+        if (r[0] == '%' && isxdigit((unsigned char)r[1]) && isxdigit((unsigned char)r[2])) {
+            char hx[3] = { r[1], r[2], 0 };
+            *w = (char)strtol(hx, NULL, 16);
+            r += 2;
+        } else {
+            *w = *r;
+        }
+        if (!*r) break;
     }
     uint32_t now = (uint32_t)time(NULL);
     if (to > now + 3600) to = now + 3600;

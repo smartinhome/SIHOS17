@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta453",
+   "data": "2026-12-04",
+   "godz": "12:31",
+   "kat": "Poprawka",
+   "opis": "Eksport CSV: poprawka pustego pliku"
+  },
+  {
    "v": "v1.0.0-beta452",
    "data": "2026-12-04",
    "godz": "12:20",

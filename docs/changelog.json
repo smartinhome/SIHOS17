@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta456",
+   "data": "2026-12-04",
+   "godz": "20:50",
+   "kat": "Poprawka",
+   "opis": "Poprawka: wszystkie pola liczników prądu AUX w MQTT, historii i na e-inku"
+  },
+  {
    "v": "v1.0.0-beta455",
    "data": "2026-12-04",
    "godz": "13:04",

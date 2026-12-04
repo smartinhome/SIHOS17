@@ -201,6 +201,95 @@ static esp_err_t handle_history_range(httpd_req_t *req) {
     return ESP_OK;
 }
 
+// GET /api/history/export?id=KLUCZ&from=UNIX&to=UNIX&res=h|5   (beta452)
+// Surowe rekordy do eksportu CSV dowolnego zakresu, tekst wiersz po wierszu:
+//  res=h  "ts;wartosc" - archiwum godzinowe (stan licznika albo ostatni odczyt
+//         godziny); pierwszy wiersz moze byc sprzed from (baza dla roznic),
+//  res=5  "ts;srednia;max" - krzywa 5-min, najwyzej 15 dob.
+// Wysylane porcjami (chunked), historia jest tylko czytana, a mutex historii
+// zwalniany po kazdym miesiacu / dobie.
+typedef struct { httpd_req_t *req; char *buf; int n; esp_err_t err; } exp_out_t;
+
+static void exp_flush(exp_out_t *o) {
+    if (o->n > 0 && o->err == ESP_OK) o->err = httpd_resp_send_chunk(o->req, o->buf, o->n);
+    o->n = 0;
+}
+
+#define EXP_BUF 2048
+static void exp_line(exp_out_t *o, uint32_t ts, float v, bool has_max, float mx) {
+    if (o->n > EXP_BUF - 64) exp_flush(o);
+    if (has_max)
+        o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, "%u;%.3f;%.3f\n",
+                         (unsigned)ts, (double)v, (double)mx);
+    else
+        o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, "%u;%.3f\n", (unsigned)ts, (double)v);
+}
+
+static esp_err_t handle_history_export(httpd_req_t *req) {
+    char query[192] = {0}, val[64] = {0}, id[40] = {0};
+    uint32_t from = 0, to = 0;
+    char res = 'h';
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        if (httpd_query_key_value(query, "id", val, sizeof(val)) == ESP_OK)
+            strlcpy(id, val, sizeof(id));
+        if (httpd_query_key_value(query, "from", val, sizeof(val)) == ESP_OK)
+            from = (uint32_t)strtoul(val, NULL, 10);
+        if (httpd_query_key_value(query, "to", val, sizeof(val)) == ESP_OK)
+            to = (uint32_t)strtoul(val, NULL, 10);
+        if (httpd_query_key_value(query, "res", val, sizeof(val)) == ESP_OK)
+            res = val[0];
+    }
+    uint32_t now = (uint32_t)time(NULL);
+    if (to > now + 3600) to = now + 3600;
+    if (!id[0] || from == 0 || to <= from) { resp_err(req, "zly zakres"); return ESP_OK; }
+    bool crv = (res == '5');
+    if (crv && to - from > 15u * 86400u) { resp_err(req, "krzywa 5-min: najwyzej 15 dob"); return ESP_OK; }
+
+    int cap = crv ? 300 : 800;   // doba 5-min (do 25 h) / miesiac godzin z poprzednikiem
+    hist_bucket_t *a = malloc(cap * sizeof(hist_bucket_t));
+    hist_bucket_t *b = crv ? malloc(cap * sizeof(hist_bucket_t)) : NULL;
+    char *buf = malloc(EXP_BUF);
+    if (!a || !buf || (crv && !b)) {
+        free(a); free(b); free(buf);
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    exp_out_t o = { .req = req, .buf = buf, .n = 0, .err = ESP_OK };
+
+    if (!crv) {
+        bool first = true;
+        for (uint32_t m = history_month_start(from); m < to && o.err == ESP_OK; ) {
+            uint32_t m1 = history_next_month(m);
+            if (m1 <= m) break;
+            uint32_t f = m < from ? from : m, t = m1 < to ? m1 : to;
+            int k = history_export_hours(id, f, t, first, a, cap);
+            for (int i = 0; i < k; i++) exp_line(&o, a[i].ts, a[i].total, false, 0);
+            first = false;
+            m = m1;
+        }
+    } else {
+        for (uint32_t d = history_day_start(from); d < to && o.err == ESP_OK; ) {
+            uint32_t d1 = history_next_day(d);
+            if (d1 <= d) break;
+            uint32_t f = d < from ? from : d, t = d1 < to ? d1 : to;
+            int na = history_export_curve(id, f, t, false, a, cap);
+            int nb = history_export_curve(id, f, t, true, b, cap);
+            for (int i = 0, j = 0; i < na; i++) {
+                while (j < nb && b[j].ts < a[i].ts) j++;
+                bool hm = (j < nb && b[j].ts == a[i].ts);
+                exp_line(&o, a[i].ts, a[i].total, hm, hm ? b[j].total : 0);
+            }
+            d = d1;
+        }
+    }
+    exp_flush(&o);
+    if (o.err == ESP_OK) httpd_resp_send_chunk(req, NULL, 0);
+    free(a); free(b); free(buf);
+    return ESP_OK;
+}
+
 static esp_err_t handle_history_day(httpd_req_t *req) {
     char id[40] = {0};
     char date[16] = {0};
@@ -1954,6 +2043,7 @@ void api_register_handlers(httpd_handle_t server) {
         { .uri="/api/history",      .method=HTTP_GET,  .handler=handle_history,      .user_ctx=NULL, .is_websocket=false },
         { .uri="/api/history/day",  .method=HTTP_GET,  .handler=handle_history_day,  .user_ctx=NULL, .is_websocket=false },
         { .uri="/api/history/range", .method=HTTP_GET, .handler=handle_history_range, .user_ctx=NULL, .is_websocket=false },
+        { .uri="/api/history/export", .method=HTTP_GET, .handler=handle_history_export, .user_ctx=NULL, .is_websocket=false },
         { .uri="/api/history/debug", .method=HTTP_GET, .handler=handle_history_debug, .user_ctx=NULL, .is_websocket=false },
         { .uri="/api/history/track",.method=HTTP_POST, .handler=handle_history_track,.user_ctx=NULL, .is_websocket=false },
         { .uri="/api/history/tracked",.method=HTTP_GET, .handler=handle_history_tracked,.user_ctx=NULL, .is_websocket=false },

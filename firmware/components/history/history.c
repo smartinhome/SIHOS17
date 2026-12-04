@@ -1804,6 +1804,48 @@ static int range_cumulative_points(meter_hist_t *m, uint32_t from, uint32_t to, 
     return n;
 }
 
+// ---------- Eksport CSV dowolnego zakresu (beta452) ----------
+// Tylko odczyt archiwum - nic nie jest zapisywane ani przeliczane na flashu.
+// API wola te funkcje porcjami (miesiac godzin albo doba krzywej) i miedzy
+// nimi mutex historii jest wolny, wiec zapis nowych odczytow nie czeka na
+// caly eksport.
+uint32_t history_month_start(uint32_t t) { return floor_month(t); }
+uint32_t history_next_month(uint32_t m0) { return floor_month(m0 + 32u * 86400u); }
+uint32_t history_day_start(uint32_t t)   { return floor_day(t); }
+uint32_t history_next_day(uint32_t d0)   { return day_end(d0); }
+
+int history_export_hours(const char *id, uint32_t from, uint32_t to,
+                         bool with_pre, hist_bucket_t *out, int cap) {
+    if (!s_fs_ok || !id || !id[0] || !out || cap <= 0 || to <= from) return 0;
+    char safe[SAFE_KEY_MAX + 1];
+    safe_key(id, safe);
+    hist_lock(__func__);
+    hs_iter_t it;
+    hs_iter_open(&it, safe, from, to);
+    hist_bucket_t chunk[32];
+    int n = 0, r;
+    bool stop = false;
+    while (!stop && n < cap && (r = hs_iter_next(&it, chunk, 32)) > 0) {
+        for (int i = 0; i < r && n < cap; i++) {
+            if (chunk[i].ts >= to) { stop = true; break; }
+            if (chunk[i].ts < from && !with_pre) continue;   // poprzednik tylko raz
+            out[n++] = chunk[i];
+        }
+    }
+    hs_iter_close(&it);
+    hist_unlock();
+    return n;
+}
+
+int history_export_curve(const char *id, uint32_t d0, uint32_t d1, bool maxfile,
+                         hist_bucket_t *out, int cap) {
+    if (!id || !id[0]) return 0;
+    hist_lock(__func__);
+    int n = curve_archive_read_day(id, d0, d1, out, cap, maxfile);
+    hist_unlock();
+    return n;
+}
+
 int history_range_json(const char *id_hex, uint32_t from, uint32_t to,
                        char unit, char *buf, int buf_cap) {
     hist_lock(__func__);

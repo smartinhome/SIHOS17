@@ -78,6 +78,19 @@ int history_get_json(const char *id_hex, const char *res, char *buf, int buf_cap
 int history_range_json(const char *id_hex, uint32_t from, uint32_t to,
                        char unit, char *buf, int buf_cap);
 
+// beta452: eksport CSV dowolnego zakresu - tylko odczyt archiwum.
+// Godziny: rekordy archiwum [from,to) (stan licznika / ostatni odczyt godziny),
+// with_pre dodaje na poczatek ostatni rekord sprzed from (baza dla roznic).
+// Krzywa: kubelki 5-min [d0,d1) - srednie (maxfile=false) albo maksima.
+uint32_t history_month_start(uint32_t t);
+uint32_t history_next_month(uint32_t m0);
+uint32_t history_day_start(uint32_t t);
+uint32_t history_next_day(uint32_t d0);
+int history_export_hours(const char *id, uint32_t from, uint32_t to,
+                         bool with_pre, hist_bucket_t *out, int cap);
+int history_export_curve(const char *id, uint32_t d0, uint32_t d1, bool maxfile,
+                         hist_bucket_t *out, int cap);
+
 // Zwraca godzinowe zuzycie z konkretnego dnia (archiwum miesieczne na flash).
 // day_ts: dowolny unix timestamp z wybranego dnia (uzywany jest floor do doby).
 // Format JSON jak history_get_json: {"id":..,"kind":..,"cumulative":..,"points":[{"t":..,"v":..}]}

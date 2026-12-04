@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta457",
+   "data": "2026-12-04",
+   "godz": "22:24",
+   "kat": "Poprawka",
+   "opis": "Poprawka: zwijanie odbudowy systemu plików, eksport zużycia i stanu w jednym pliku, polskie znaki w CSV"
+  },
+  {
    "v": "v1.0.0-beta456",
    "data": "2026-12-04",
    "godz": "20:50",

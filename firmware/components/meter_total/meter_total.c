@@ -962,16 +962,32 @@ int meter_total_extract_fields(const uint8_t *data, size_t len,
     // moc, moc bierna, napiecia). Dotad dostawala tylko energie, wiec moc i
     // napiecia byly w panelu (rozklada je przegladarka), ale nie w historii,
     // MQTT ani ESPHome.
-    if ((strcmp(mf, "APA") == 0 || strcmp(mf, "EGM") == 0) && medium == 0x02) {
+    // beta456: kazdy licznik pradu (medium 0x02), nie tylko APA i EGM. AUX
+    // (Amiplus wg panelu) nadaje te same rekordy, a dostawal tylko energie -
+    // MQTT, historia i e-ink nie widzialy mocy, taryf ani napiec, choc panel
+    // (dekoduje w przegladarce kazdy licznik pradu) je pokazywal.
+    if (medium == 0x02) {
+        bool known = strcmp(mf, "APA") == 0 || strcmp(mf, "EGM") == 0;
         uint8_t payload[256];
         int plen = tpl_payload(clean, clen, key, have_key, payload, sizeof(payload), NULL);
         if (plen > 0) {
             const uint8_t *p = payload;
             if (plen >= 2 && p[0] == 0x2F && p[1] == 0x2F) { p += 2; plen -= 2; }
             int nf = difvif_fields(p, plen, out, max_fields);
+            if (nf > 0 && !known) {
+                // Inni producenci: energia ma zostac pod ta sama nazwa co
+                // dotad (historia i encje MQTT juz jej uzywaja).
+                bool has_e = false;
+                for (int i = 0; i < nf; i++)
+                    if (strcmp(out[i].field, "energia_kwh") == 0) { has_e = true; break; }
+                double total = 0; int kind = 0;
+                if (!has_e && meter_total_extract(data, len, key_hex, &total, &kind) && kind == 2)
+                    mtf_put(out, &nf, max_fields, "energia_kwh", total, "kWh", 1);
+            }
             if (nf > 0) { *out_kind = 2; return nf; }
         }
-        return 0;
+        if (known) return 0;
+        // Pozostali producenci: dalej ta sama sciezka co przed beta456.
     }
 
     // beta384: podzielnik kosztow ogrzewania - cztery pola naraz.
@@ -1052,6 +1068,7 @@ const char *meter_total_driver_name(const uint8_t *data, size_t len) {
     }
     if (strcmp(mf, "AMX") == 0 && medium == 0x03) return "unismart";
     if (strcmp(mf, "EGM") == 0 && medium == 0x02) return "gama350";   // beta392
+    if (strcmp(mf, "AUX") == 0 && medium == 0x02) return "amiplus";   // beta456: te same rekordy
     if (bmt_water(mf, medium))                    return "bmeters";   // beta406
     switch (medium) {
         case 0x02: return "el.?";

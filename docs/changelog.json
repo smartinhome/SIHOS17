@@ -14,7 +14,7 @@
    "data": "2026-12-04",
    "godz": "20:50",
    "kat": "Poprawka",
-   "opis": "Poprawka: wszystkie pola liczników prądu AUX w MQTT, historii i na e-inku"
+   "opis": "Poprawka: wszystkie pola licznika prądu Sanxing S34U28-PL-T10 w MQTT, historii i na e-inku"
   },
   {
    "v": "v1.0.0-beta455",

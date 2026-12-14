@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta458",
+   "data": "2026-12-14",
+   "godz": "20:48",
+   "kat": "Poprawka",
+   "opis": "Poprawka: pogoda pobiera się także przy zajętej pamięci, udział historii w RAM w zakładce System"
+  },
+  {
    "v": "v1.0.0-beta457",
    "data": "2026-12-04",
    "godz": "22:24",

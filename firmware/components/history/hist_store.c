@@ -193,9 +193,11 @@ static int list_months(const char *safe, int *out, int max) {
 }
 
 #define MAX_MONTHS 300
+// beta458: jeden bufor dla wszystkich funkcji - wolane tylko pod blokada
+// historii (albo przy starcie, przed nia), nigdy rownolegle.
+static int ms[MAX_MONTHS];
 
 bool hs_arc_first(const char *safe, hist_bucket_t *out) {
-    static int ms[MAX_MONTHS];
     int n = list_months(safe, ms, MAX_MONTHS);
     for (int i = 0; i < n; i++) {
         char p[96]; arc_path(p, sizeof(p), safe, ms[i]);
@@ -209,7 +211,6 @@ bool hs_arc_first(const char *safe, hist_bucket_t *out) {
 }
 
 bool hs_arc_last(const char *safe, hist_bucket_t *out) {
-    static int ms[MAX_MONTHS];
     int n = list_months(safe, ms, MAX_MONTHS);
     for (int i = n - 1; i >= 0; i--) {
         char p[96]; arc_path(p, sizeof(p), safe, ms[i]);
@@ -224,7 +225,6 @@ bool hs_arc_last(const char *safe, hist_bucket_t *out) {
 }
 
 int hs_arc_count(const char *safe, int *months) {
-    static int ms[MAX_MONTHS];
     int n = list_months(safe, ms, MAX_MONTHS);
     long recs = 0;
     for (int i = 0; i < n; i++) {
@@ -433,7 +433,6 @@ static bool delete_oldest_month(void) {
     char d0[64]; snprintf(d0, sizeof(d0), "%s/a", hs_root);
     DIR *top = opendir(d0);
     if (!top) return false;
-    static int ms[MAX_MONTHS];
     char best[112] = { 0 };
     int best_ym = 0x7FFFFFFF;
     struct dirent *k;

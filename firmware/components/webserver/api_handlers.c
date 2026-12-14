@@ -506,6 +506,9 @@ static esp_err_t handle_system(httpd_req_t *req) {
     uint32_t heap_total = heap_caps_get_total_size(MALLOC_CAP_DEFAULT);
     uint32_t heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT);
     int heap_used_pct = heap_total ? (int)(100 - (heap_free * 100 / heap_total)) : 0;
+    // beta458: udzial historii w zajetej stercie (sloty pol + krzywe 5-min)
+    int hist_slots = 0;
+    size_t hist_ram = history_ram_bytes(&hist_slots);
 
     // Flash
     uint32_t flash_size = 0;
@@ -553,7 +556,7 @@ static esp_err_t handle_system(httpd_req_t *req) {
         "\"cpu_freq_mhz\":%u,"
         "\"features\":{\"wifi\":%s,\"bt\":%s,\"ieee802154\":%s},"
         "\"heap_free\":%u,\"heap_min\":%u,\"heap_total\":%u,"
-        "\"heap_largest\":%u,\"heap_used_pct\":%d,"
+        "\"heap_largest\":%u,\"heap_used_pct\":%d,\"hist_ram\":%u,\"hist_slots\":%d,"
         "\"hist_used\":%u,\"hist_total\":%u,\"hist_pct\":%d,"
         "\"cpu_pct\":%d,"
         "\"fs_degraded\":%s,\"fs_worst_ms\":%u,\"fs_stall_s\":%u,"
@@ -571,7 +574,7 @@ static esp_err_t handle_system(httpd_req_t *req) {
         (chip.features & CHIP_FEATURE_BT) ? "true" : "false",
         (chip.features & CHIP_FEATURE_IEEE802154) ? "true" : "false",
         (unsigned)heap_free, (unsigned)heap_min, (unsigned)heap_total,
-        (unsigned)heap_largest, heap_used_pct,
+        (unsigned)heap_largest, heap_used_pct, (unsigned)hist_ram, hist_slots,
         (unsigned)hist_used, (unsigned)hist_total, hist_pct,
         s_cpu_pct,
         history_fs_degraded() ? "true" : "false", (unsigned)history_fs_worst_ms(), (unsigned)history_write_stall_s(),

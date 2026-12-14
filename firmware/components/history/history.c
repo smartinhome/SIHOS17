@@ -1133,6 +1133,22 @@ void history_erase_all(void) {
     ESP_LOGW(TAG, "Reset: skasowano %d plikow historii", removed);
 }
 
+size_t history_ram_bytes(int *slots) {
+    size_t b = 0;
+    int n = 0;
+    hist_lock(__func__);
+    for (int i = 0; i < MAX_HIST_METERS; i++) {
+        if (!s_meters[i]) continue;
+        b += sizeof(meter_hist_t);
+        if (s_meters[i]->used) n++;
+        if (s_meters[i]->curve)     b += HIST_CURVE * sizeof(hist_bucket_t);
+        if (s_meters[i]->curve_max) b += HIST_CURVE * sizeof(float);
+    }
+    hist_unlock();
+    if (slots) *slots = n;
+    return b;
+}
+
 size_t history_free_curves(void) {
     // Krzywe 5-minutowe (2,3 KB, z buforem "wczoraj" 4,6 KB na pole) sa
     // odtwarzalne - po restarcie i tak buduja sie od nowa, a dane godzinowe

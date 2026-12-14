@@ -22,7 +22,11 @@ static const char *TAG = "POGODA";
 #define FIRST_S       30          // pierwsze pobranie po starcie
 #define RETRY_S       300         // ponowienie po bledzie
 #define WAIT_S        60          // brak WiFi albo czasu - sprobuj za minute
-#define MIN_HEAP      50000       // najwiekszy wolny blok potrzebny na TLS
+// beta458: progi jak przy sprawdzaniu wersji na GitHubie (ota_manager), ktore
+// dziala od miesiecy. Dotad wymagany byl blok 50 KB - przy zajetosci ok. 75%
+// sterta ma go rzadko, choc TLS (dynamiczne bufory) potrzebuje ok. 17 KB w jednym kawalku.
+#define MIN_BLOCK     (24 * 1024) // najwiekszy wolny blok
+#define MIN_FREE      (48 * 1024) // wolna sterta lacznie
 #define RESP_MAX      4096        // odpowiedz ma ok. 1 KB
 
 static SemaphoreHandle_t s_mx;
@@ -32,7 +36,7 @@ static char     s_city[48] = "";
 static int32_t  s_lat_e5 = 0, s_lon_e5 = 0;
 static int      s_interval = 30;        // minuty
 static uint32_t s_ok_ts = 0;            // ostatnie udane pobranie (czas modulu)
-static char     s_err[48] = "";
+static char     s_err[48] = "";   // miesci "za malo RAM (wolne 123 KB, blok 45 KB)"
 static volatile bool s_busy = false;
 static esp_timer_handle_t s_tm;
 
@@ -196,8 +200,15 @@ static void fetch_task(void *arg) {
         next = 0;                                   // wylaczona - nie planuj
     } else if (wifi_manager_get_state() != WIFI_STATE_CONNECTED || time(NULL) < 1700000000) {
         next = WAIT_S;
-    } else if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < MIN_HEAP) {
-        set_err("za malo RAM");                    // np. trwa aktualizacja
+    } else if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < MIN_BLOCK ||
+               heap_caps_get_free_size(MALLOC_CAP_8BIT) < MIN_FREE) {
+        // np. trwa aktualizacja; liczby w komunikacie - do diagnozy z panelu
+        char e[48];
+        snprintf(e, sizeof(e), "za malo RAM (wolne %u KB, blok %u KB)",
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024),
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024));
+        set_err(e);
+        ESP_LOGW(TAG, "%s", e);
         next = RETRY_S;
     } else {
         next = fetch() ? (uint32_t)s_interval * 60 : RETRY_S;

@@ -121,6 +121,8 @@ bool history_day_sum(const char *key, uint32_t day_ts, float *out_sum);
 // Zwalnia bufory krzywych minutowych (odzyskuje RAM np. przed OTA).
 // Zwraca liczbe zwolnionych bajtow. Dane godzinowe pozostaja nietkniete.
 size_t history_free_curves(void);
+// beta458: ile sterty zajmuje historia w RAM (sloty pol + krzywe 5-min) i ile pol ma slot.
+size_t history_ram_bytes(int *slots);
 
 // Reset fabryczny: kasuje cala historie z flasha oraz liste sledzonych pol.
 void history_erase_all(void);

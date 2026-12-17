@@ -680,12 +680,14 @@ static esp_err_t handle_meters(httpd_req_t *req) {
     httpd_resp_sendstr_chunk(req, "[");
     int count = wmbus_decoder_get_count();   // petla po slotach z danymi
     bool first_meter = true;
+    meter_field_t fl[MAX_METER_VALUES];   // beta460: kopia pol pod mutexem dekodera
+    meter_data_t md;
     for (int i = 0; i < count; i++) {
-        meter_data_t *m = wmbus_decoder_get_meter(i);
-        if (!m) continue;
+        if (!wmbus_decoder_meter_copy(i, &md, fl)) continue;
+        const meter_data_t *m = &md;
         // Nie buduj calego licznika w jednym buforze: Amiplus ma do 24 pol
         // i poprawny JSON bez problemu przekracza 512 B.
-        char header[256];
+        char header[320];
         snprintf(header, sizeof(header),
             "{\"id\":\"%s\",\"type\":\"%s\",\"name\":\"%s\","
             "\"rssi\":%d,\"last_seen\":%" PRIu32 ",\"last_seen_unix\":%" PRIu32 ",\"fields\":[",
@@ -826,13 +828,15 @@ static void track_default_meter_field(const meter_config_t *meter) {
 // pracowac (log: "nieznany typ '' dla 814fb7a6").
 static const char *default_field_from_decoder(const char *id) {
     int n = wmbus_decoder_get_count();
+    meter_field_t fl[MAX_METER_VALUES];
+    meter_data_t md;
     for (int i = 0; i < n; i++) {
-        meter_data_t *m = wmbus_decoder_get_meter(i);
-        if (!m || strcasecmp(m->id_hex, id) != 0) continue;
-        for (int f = 0; f < m->field_count; f++) {
-            const char *fn = m->fields[f].field;
-            if (strcmp(fn, "energia_kwh") == 0 || strcmp(fn, "total_m3") == 0)
-                return fn;
+        if (!wmbus_decoder_meter_copy(i, &md, fl) || strcasecmp(md.id_hex, id) != 0) continue;
+        // beta460: zwracamy stala, nie wskaznik do lokalnej kopii pol
+        for (int f = 0; f < md.field_count; f++) {
+            const char *fn = md.fields[f].field;
+            if (strcmp(fn, "energia_kwh") == 0) return "energia_kwh";
+            if (strcmp(fn, "total_m3") == 0)    return "total_m3";
         }
         break;                      // licznik znaleziony, ale bez pola domyslnego
     }
@@ -851,11 +855,17 @@ static void track_default_for_id(const char *id, const sih_config_t *cfg) {
             }
         }
     }
+    char dec_type[sizeof(((meter_data_t *)0)->type)] = "";
     if (!type || !type[0]) {
         int n = wmbus_decoder_get_count();
+        meter_field_t fl[MAX_METER_VALUES];
+        meter_data_t md;
         for (int i = 0; i < n; i++) {
-            meter_data_t *m = wmbus_decoder_get_meter(i);
-            if (m && strcasecmp(m->id_hex, id) == 0) { type = m->type; break; }
+            if (wmbus_decoder_meter_copy(i, &md, fl) && strcasecmp(md.id_hex, id) == 0) {
+                strlcpy(dec_type, md.type, sizeof(dec_type));
+                type = dec_type;
+                break;
+            }
         }
     }
 

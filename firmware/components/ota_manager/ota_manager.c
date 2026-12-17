@@ -421,9 +421,6 @@ static void ota_url_task(void *arg) {
 
     // Wylacz logi walidacji certyfikatu przy kazdym polaczeniu (zasmiecaja logi)
     esp_log_level_set("esp-x509-crt-bundle", ESP_LOG_WARN);
-    // Zwolnij bufory krzywych minutowych - TLS do GitHuba potrzebuje duzego,
-    // spojnego kawalka sterty, a kazde sledzone pole chwilowe trzyma 11.2 KB.
-    history_free_curves();
     ESP_LOGI(TAG, "OTA: heap przed pobieraniem = %u B, najwiekszy blok = %u B",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

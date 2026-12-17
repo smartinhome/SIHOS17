@@ -63,6 +63,11 @@ bool hs_crv_put(const char *safe, uint32_t bucket_ts, float v, int kind);
 bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, int kind);
 int  hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
                  hist_bucket_t *out, int cap, int kind);
+// beta460: obwiednia (kind 1/2) dopasowana po ts do krzywej keys[] (rosnaco):
+// pasujace wartosci trafiaja wprost do vals[i], bez bufora posredniego.
+// Zwraca liczbe dopasowanych rekordow.
+int  hs_crv_merge(const char *safe, uint32_t d0, uint32_t d1,
+                  const hist_bucket_t *keys, int nk, float *vals, int kind);
 bool hs_crv_any(const char *safe, uint32_t ts, int kind);   // jest plik tygodnia ts?
 
 // ---- import plikow z SPIFFS (pierscienie sprzed beta443) ----

@@ -364,6 +364,21 @@ bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, int kin
     return ok;
 }
 
+// beta460: pierwszy rekord z ts >= t. Rekordy krzywej leza w pliku rosnaco
+// (put_rec odrzuca starsze), wiec wystarczy wyszukiwanie binarne - doba to
+// ok. 11 odczytow po 8 B zamiast czytania calego tygodnia (do 16 KB). Od kiedy
+// krzywa biezacej doby nie siedzi w RAM, ten odczyt idzie przy kazdym wykresie.
+static long crv_lower_bound(FILE *f, uint32_t t) {
+    long lo = 0, hi = file_size(f) / REC;
+    while (lo < hi) {
+        long mid = lo + (hi - lo) / 2;
+        hist_bucket_t r;
+        if (fseek(f, mid * REC, SEEK_SET) != 0 || fread(&r, REC, 1, f) != 1) return 0;
+        if (r.ts < t) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+
 int hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
                 hist_bucket_t *out, int cap, int kind) {
     if (d1 <= d0 || cap <= 0) return 0;
@@ -371,15 +386,19 @@ int hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
     int nw = (ws[1] != ws[0]) ? 2 : 1;
     int n = 0;
     uint32_t prev = 0;
-    for (int w = 0; w < nw && n < cap; w++) {
+    bool done = false;
+    for (int w = 0; w < nw && n < cap && !done; w++) {
         char p[96]; crv_path(p, sizeof(p), safe, ws[w], kind);
         FILE *f = fopen(p, "rb");
         if (!f) continue;
-        hist_bucket_t chunk[64];
+        long k0 = crv_lower_bound(f, d0);
+        if (fseek(f, k0 * REC, SEEK_SET) != 0) { fclose(f); continue; }
+        hist_bucket_t chunk[32];
         int r;
-        while (n < cap && (r = (int)fread(chunk, REC, 64, f)) > 0) {
+        while (!done && n < cap && (r = (int)fread(chunk, REC, 32, f)) > 0) {
             for (int j = 0; j < r && n < cap; j++) {
-                if (chunk[j].ts < d0 || chunk[j].ts >= d1) continue;
+                if (chunk[j].ts >= d1) { done = true; break; }
+                if (chunk[j].ts < d0) continue;
                 if (n > 0 && chunk[j].ts <= prev) continue;
                 out[n++] = chunk[j];
                 prev = chunk[j].ts;
@@ -388,6 +407,35 @@ int hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
         fclose(f);
     }
     return n;
+}
+
+int hs_crv_merge(const char *safe, uint32_t d0, uint32_t d1,
+                 const hist_bucket_t *keys, int nk, float *vals, int kind) {
+    if (d1 <= d0 || nk <= 0 || !keys || !vals) return 0;
+    uint32_t ws[2] = { week_start(d0), week_start(d1 - 1) };
+    int nw = (ws[1] != ws[0]) ? 2 : 1;
+    int j = 0, hit = 0;
+    bool done = false;
+    for (int w = 0; w < nw && j < nk && !done; w++) {
+        char p[96]; crv_path(p, sizeof(p), safe, ws[w], kind);
+        FILE *f = fopen(p, "rb");
+        if (!f) continue;
+        long k0 = crv_lower_bound(f, d0);
+        if (fseek(f, k0 * REC, SEEK_SET) != 0) { fclose(f); continue; }
+        hist_bucket_t chunk[32];
+        int r;
+        while (!done && j < nk && (r = (int)fread(chunk, REC, 32, f)) > 0) {
+            for (int c = 0; c < r && j < nk; c++) {
+                uint32_t t = chunk[c].ts;
+                if (t >= d1) { done = true; break; }
+                if (t < d0) continue;
+                while (j < nk && keys[j].ts < t) j++;
+                if (j < nk && keys[j].ts == t) { vals[j++] = chunk[c].total; hit++; }
+            }
+        }
+        fclose(f);
+    }
+    return hit;
 }
 
 bool hs_crv_any(const char *safe, uint32_t ts, int kind) {

@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static const char *TAG = "WMBUS";
 
@@ -66,7 +67,7 @@ static void seen_add(const char *id_hex) {
 static SemaphoreHandle_t s_mutex = NULL;
 
 // Bufor pierścieniowy surowych ramek
-// Bufor podgladu ramek (~21KB) alokowany PRZY PIERWSZEJ RAMCE, nie w .bss -
+// Bufor podgladu ramek (20 x 272 B = 5,4 KB) alokowany PRZY PIERWSZEJ RAMCE, nie w .bss -
 // nie obciaza startu, gdy najwiecej RAM potrzebuja WiFi/OTA.
 static raw_frame_t  *s_raw = NULL;
 static int           s_raw_head  = 0;   // następny indeks do zapisu
@@ -124,6 +125,15 @@ static void add_field(meter_data_t *m, const char *field,
         }
     }
     if (m->field_count >= MAX_METER_VALUES) return;
+    if (m->field_count >= m->field_cap) {
+        // beta460: tablica pol rosnie po 4 - tyle, ile licznik naprawde nadaje.
+        int cap = m->field_cap + 4;
+        if (cap > MAX_METER_VALUES) cap = MAX_METER_VALUES;
+        meter_field_t *nf = realloc(m->fields, (size_t)cap * sizeof(meter_field_t));
+        if (!nf) return;
+        m->fields = nf;
+        m->field_cap = (uint8_t)cap;
+    }
     meter_field_t *f = &m->fields[m->field_count++];
     strlcpy(f->field, field, sizeof(f->field));
     strlcpy(f->unit,  unit,  sizeof(f->unit));
@@ -215,8 +225,8 @@ static bool decode_frame(const uint8_t *data, size_t len, meter_data_t *out,
     int kind = 0;
     int nf = meter_total_extract_fields(data, len, meter_key_for_id(id),
                                         fields, MTF_MAX_FIELDS, &kind);
-    for (int i = 0; i < nf; i++)
-        add_field(out, fields[i].field, (float)fields[i].value, fields[i].unit);
+    // beta460: pola trafiaja do slotu licznika wprost z fields[] (bez kopii
+    // w tymczasowym meter_data_t na stosie).
     *out_nf = nf;
     *out_kind = kind;
 
@@ -551,10 +561,8 @@ static void process_frame(const wmbus_frame_t *frame) {
         // zapisanego klucza AES (np. Techem) szedl do panelu z pustym typem
         // i dostawal ikone ze znakiem zapytania.
         if (tmp.type[0]) strlcpy(m->type, tmp.type, sizeof(m->type));
-        // Kopiuj pola z tmp
-        for (int i = 0; i < tmp.field_count; i++)
-            add_field(m, tmp.fields[i].field,
-                      tmp.fields[i].value, tmp.fields[i].unit);
+        for (int i = 0; i < nf; i++)
+            add_field(m, fields[i].field, (float)fields[i].value, fields[i].unit);
         apply_config(m);
     }
     xSemaphoreGive(s_mutex);
@@ -593,6 +601,7 @@ int wmbus_decoder_clear_untracked(void) {
     for (int i = s_meter_count - 1; i >= 0; i--) {
         bool keep = nvs_config_is_pinned(s_meters[i].id_hex);
         if (!keep) {
+            free(s_meters[i].fields);   // beta460: pola na stercie
             if (i != s_meter_count - 1)
                 s_meters[i] = s_meters[s_meter_count - 1];
             memset(&s_meters[s_meter_count - 1], 0, sizeof(meter_data_t));
@@ -654,9 +663,23 @@ int wmbus_decoder_clear_untracked(void) {
     return cleared;
 }
 
-meter_data_t *wmbus_decoder_get_meter(int index) {
-    if (index < 0 || index >= s_meter_count) return NULL;
-    return &s_meters[index];
+bool wmbus_decoder_meter_copy(int index, meter_data_t *out, meter_field_t *fields) {
+    if (!out || !fields || !s_mutex) return false;
+    bool ok = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (index >= 0 && index < s_meter_count) {
+        const meter_data_t *m = &s_meters[index];
+        *out = *m;
+        int n = m->field_count;
+        if (n > MAX_METER_VALUES) n = MAX_METER_VALUES;
+        if (n > 0) memcpy(fields, m->fields, (size_t)n * sizeof(meter_field_t));
+        out->fields = fields;
+        out->field_count = (uint8_t)n;
+        out->field_cap = MAX_METER_VALUES;
+        ok = true;
+    }
+    xSemaphoreGive(s_mutex);
+    return ok;
 }
 
 

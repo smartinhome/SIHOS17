@@ -181,38 +181,16 @@ typedef struct {
     hist_bucket_t years[HIST_YEARS];   int n_years;
     hist_rt_t     rt[HIST_REALTIME];   int n_rt;
     // Krzywa dnia (styl Home Assistant) dla pol CHWILOWYCH (moc, napiecie):
-    // SREDNIA z ramek w kazdym kubelku 5-MINUTOWYM, ring 24h (288 pkt).
-    // Bufor DYNAMICZNY (2.3KB) - alokowany tylko dla pol, ktore go uzywaja.
-    // FAZA 5a zmiana: wczesniej 1440 pkt LWW (last-write-wins), teraz 288 pkt
-    // ze srednia obliczana on-the-fly (running sum + count przy przejsciu bucketu).
-    hist_bucket_t *curve;              int n_curve;
-    // Running average state dla BIEZACEGO (jeszcze niezamknietego) kubelka curve.
-    // Kazda nowa ramka: curve_sum += value, curve_count++. Przy zmianie bucket_ts:
-    // srednia = sum/count, zapisuje sie do curve[], reset sum/count.
-    // TYLKO W RAM (nie zapisywane) - stan tymczasowy jednego okna.
+    // srednia, maksimum i (napiecia) minimum z kazdego kubelka 5-MINUTOWEGO.
+    // beta460: w RAM zostaje tylko OTWARTY kubelek. Kazdy domkniety trafia od
+    // razu do archiwum c/ m/ n/ na flashu i wykres doby - takze dzisiejszej -
+    // czyta go stamtad. Dotad cala dzisiejsza krzywa siedziala tez w RAM:
+    // 2,3 KB na pole, z obwiedniami do 4,6 KB (Amiplus z 7 polami: ok. 23 KB).
     float    curve_sum;
     int      curve_count;
     uint32_t curve_bucket_ts;          // TS aktualnego 5-min bucket (0 = brak)
-    // beta380: kopia krzywej "wczoraj" (curve_yesterday + curve_yesterday_max,
-    // 3,4 KB na kazde pole chwilowe) zniknela z RAM. Kazdy zamkniety kubelek
-    // 5-min i tak laduje od razu w hc_/hm_ na flashu (curve_archive_append),
-    // wiec po polnocy wczorajsza doba jest tam w komplecie - czytamy ja ta
-    // sama droga co kazdy starszy dzien. Przy 7 polach to ok. 24 KB sterty.
-    // Format pliku h_ (v2) zostaje: pole "wczoraj" zapisujemy jako puste,
-    // a przy wczytywaniu starszego pliku przeskakujemy je bez alokacji.
-    // beta370: obwiednia maksimow. curve_max[i] to najwyzsza probka kubelka
-    // curve[i] - te same indeksy, ta sama dlugosc n_curve. Osobna tablica
-    // float zamiast trzeciego pola w hist_bucket_t, bo ten typ opisuje takze
-    // godziny, doby i lata (pliki h_ i ha_), gdzie maksimum nie ma sensu.
-    // Umowa: max < srednia oznacza "nieznane" (maksimum okna nie moze byc
-    // mniejsze od jego sredniej), wiec kubelki sprzed aktualizacji - zera w
-    // swiezo zaalokowanej tablicy - same sie odsiewaja przy rysowaniu.
-    float   *curve_max;                // NULL gdy pole spoza curve_max_wanted()
     float    curve_run_max;            // maksimum OTWARTEGO kubelka
-    // beta459: obwiednia minimow - tylko napiecia (spadki). Wolne miejsca
-    // tablicy to NAN, bo 0 V to prawdziwy odczyt (zanik fazy).
-    float   *curve_min;                // NULL gdy pole spoza curve_min_wanted()
-    float    curve_run_min;            // minimum OTWARTEGO kubelka
+    float    curve_run_min;            // minimum OTWARTEGO kubelka (beta459)
     // Stan licznika o polnocy - REZERWA na pierwsze godziny po instalacji, gdy
     // nie ma jeszcze kubelka sprzed polnocy. TYLKO W RAM (nie zapisywane): po
     // restarcie w srodku dnia baza jest nieznana i liczenie MUSI spasc na
@@ -261,19 +239,8 @@ static bool s_rebase_pending = false;
 
 // ---------- Pomocnicze: zaokraglenia czasu ----------
 static uint32_t floor_hour(uint32_t t)  { return t - (t % 3600); }
-// Alokacja bufora krzywej na zadanie; NULL-safe (bez krzywej gdy brak RAM).
-// Zapas sterty, ktory musi zostac PO alokacji krzywej. Krzywa to
-// HIST_CURVE(288) x hist_bucket_t(8 B) = 2304 B, a z bliznaczym buforem
-// "wczoraj" 4608 B (4,6 KB) na pole. Amiplus ma ~10 pol chwilowych, wiec
-// zaznaczenie ich wszystkich to ~45 KB - stad ten prog. Liczba 11,2 KB
-// z poprzedniej wersji komentarza pochodzila z krzywej 1-minutowej
-// (1440 punktow), sprzed przejscia na kubelek 5-minutowy w FAZIE 5a.
-// Brak krzywej nie psuje wykresu -
-// dzien rysuje sie wtedy z kubelkow godzinowych (grubsza rozdzielczosc).
 // Bufor na JSON doby przy liczeniu sumy dla e-ink: max ~48 slupkow po ~30 B.
 #define DAY_SUM_BUF 3072
-
-#define CURVE_HEAP_RESERVE (60 * 1024)
 
 // beta370: obwiednia maksimow tylko tam, gdzie szczyt niesie informacje.
 // Moc czynna i bierna - bo interesuje nas, kiedy pobor naprawde skoczyl.
@@ -298,51 +265,6 @@ static bool curve_min_wanted(const char *key) {
     return strncmp(f, "napiecie", 8) == 0;
 }
 
-static void fill_nan(float *a, int n) {
-    for (int i = 0; i < n; i++) a[i] = NAN;
-}
-
-static bool ensure_curve(meter_hist_t *m) {
-    if (m->curve) return true;
-    size_t need = HIST_CURVE * sizeof(hist_bucket_t);
-    if (curve_max_wanted(m->id)) need += HIST_CURVE * sizeof(float);
-    if (curve_min_wanted(m->id)) need += HIST_CURVE * sizeof(float);
-    size_t freeb = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    if (freeb < need + CURVE_HEAP_RESERVE) {
-        ESP_LOGW(TAG, "%s: brak RAM na krzywa minutowa (wolne %u B) - dane godzinowe",
-                 m->id, (unsigned)freeb);
-        m->n_curve = 0;
-        return false;
-    }
-    m->curve = calloc(HIST_CURVE, sizeof(hist_bucket_t));
-    if (!m->curve) { m->n_curve = 0; return false; }
-    // beta370: brak RAM na obwiednie nie jest bledem - krzywa srednich dziala
-    // dalej, po prostu bez tla maksimow.
-    if (!m->curve_max && curve_max_wanted(m->id)) {
-        m->curve_max = calloc(HIST_CURVE, sizeof(float));
-        if (!m->curve_max)
-            ESP_LOGW(TAG, "%s: brak RAM na obwiednie maksimow", m->id);
-    }
-    if (!m->curve_min && curve_min_wanted(m->id)) {
-        m->curve_min = malloc(HIST_CURVE * sizeof(float));
-        if (m->curve_min) fill_nan(m->curve_min, HIST_CURVE);
-        else ESP_LOGW(TAG, "%s: brak RAM na obwiednie minimow", m->id);
-    }
-    return true;
-}
-static void free_curve(meter_hist_t *m) {
-    if (m->curve) { free(m->curve); m->curve = NULL; }
-    m->n_curve = 0;
-    // beta370: obwiednie ida razem z krzywymi, ktore opisuja.
-    if (m->curve_max) { free(m->curve_max); m->curve_max = NULL; }
-    m->curve_run_max = 0.0f;
-    if (m->curve_min) { free(m->curve_min); m->curve_min = NULL; }   // beta459
-    m->curve_run_min = 0.0f;
-    m->curve_sum = 0.0f;
-    m->curve_count = 0;
-    m->curve_bucket_ts = 0;
-}
-
 // Forward declarations dla curve_add_sample_avg (uzywa floor_day/series_update
 // ktore sa zdefiniowane pozniej w tym pliku).
 static uint32_t floor_day(uint32_t t);
@@ -354,116 +276,35 @@ static void series_update(hist_bucket_t *arr, int *n, int cap, uint32_t bts, flo
 static bool curve_archive_append(const char *id, uint32_t bucket_ts, float value,
                                  int kind);   // beta459: 0 srednia, 1 maks., 2 min.
 
-// beta370: series_update dla krzywej - utrzymuje curve[] i curve_max[] w
-// idealnej zgodnosci indeksow. Osobne wywolanie series_update dla kazdej
-// tablicy rozjechaloby je przy przewijaniu ringu (memmove w jednej, brak
-// w drugiej), a caly odczyt opiera sie na tym, ze indeks i znaczy w obu to samo.
-static void curve_update(meter_hist_t *m, uint32_t bts, float avg, float mx, float mn) {
-    int *n = &m->n_curve;
-    if (*n > 0 && m->curve[*n - 1].ts == bts) {
-        m->curve[*n - 1].total = avg;
-        if (m->curve_max) m->curve_max[*n - 1] = mx;
-        if (m->curve_min) m->curve_min[*n - 1] = mn;
-        return;
-    }
-    if (*n < HIST_CURVE) {
-        m->curve[*n].ts = bts; m->curve[*n].total = avg;
-        if (m->curve_max) m->curve_max[*n] = mx;
-        if (m->curve_min) m->curve_min[*n] = mn;
-        (*n)++;
-        return;
-    }
-    memmove(m->curve, m->curve + 1, (HIST_CURVE - 1) * sizeof(hist_bucket_t));
-    m->curve[HIST_CURVE - 1].ts = bts;
-    m->curve[HIST_CURVE - 1].total = avg;
-    if (m->curve_max) {
-        memmove(m->curve_max, m->curve_max + 1, (HIST_CURVE - 1) * sizeof(float));
-        m->curve_max[HIST_CURVE - 1] = mx;
-    }
-    if (m->curve_min) {
-        memmove(m->curve_min, m->curve_min + 1, (HIST_CURVE - 1) * sizeof(float));
-        m->curve_min[HIST_CURVE - 1] = mn;
-    }
+// beta460: domkniecie kubelka 5-min = zapis do archiwum (srednia, maksimum,
+// minimum). Kubelek zamyka sie przy pierwszej probce z nastepnego okna; przy
+// restarcie otwarty kubelek zapisuje history_flush (ten sam ts zostanie
+// potem nadpisany pelna srednia).
+static void curve_close_bucket(meter_hist_t *m) {
+    if (m->curve_count <= 0 || m->curve_bucket_ts == 0) return;
+    float avg = m->curve_sum / (float)m->curve_count;
+    curve_archive_append(m->id, m->curve_bucket_ts, avg, 0);
+    if (curve_max_wanted(m->id))
+        curve_archive_append(m->id, m->curve_bucket_ts, m->curve_run_max, 1);
+    if (curve_min_wanted(m->id))
+        curve_archive_append(m->id, m->curve_bucket_ts, m->curve_run_min, 2);
 }
 
-// FAZA 5a: dodaje probke do krzywej dnia z running average.
-// - Detekcja przejscia bucketu 5-min: zamyka poprzedni sredniej (sum/count),
-//   otwiera nowy z reset sum/count.
-// - Detekcja przejscia doby (nowy day floor): kopiuje curve -> curve_yesterday
-//   (leniwa alokacja przy pierwszej rotacji), resetuje curve dla nowej doby.
-// - Kazda ramka aktualizuje curve[bucket] BIEŻĄCĄ srednia - dzieki temu wykres
-//   biezacego bucketu ~"zmienia sie" w czasie rzeczywistym, nie zawiesza na starej.
+// FAZA 5a: probka do krzywej dnia - srednia biezacego kubelka 5-min liczona
+// w locie (suma + licznik), do tego maksimum i minimum okna. Granica doby
+// jest zarazem granica kubelka, wiec nie wymaga osobnej obslugi.
 static void curve_add_sample_avg(meter_hist_t *m, float value, uint32_t ts_unix) {
-    if (!ensure_curve(m)) return;
     uint32_t bucket_ts = ts_unix - (ts_unix % HIST_CURVE_INTERVAL_SEC);
-
-    // 1. Detekcja przejscia doby - rotacja curve -> curve_yesterday.
-    if (m->curve_bucket_ts != 0) {
-        uint32_t old_day = floor_day(m->curve_bucket_ts);
-        uint32_t new_day = floor_day(ts_unix);
-        if (old_day != new_day) {
-            // Zamknij ostatni bucket poprzedniej doby (jesli byla otwarta srednia).
-            if (m->curve_count > 0) {
-                float avg = m->curve_sum / (float)m->curve_count;
-                curve_update(m, m->curve_bucket_ts, avg, m->curve_run_max, m->curve_run_min);
-                // FAZA 9b: ostatni kubelek doby trafia na flash zanim curve[]
-                // zostanie wyczyszczona pod nowa dobe.
-                curve_archive_append(m->id, m->curve_bucket_ts, avg, 0);
-                if (m->curve_max)
-                    curve_archive_append(m->id, m->curve_bucket_ts, m->curve_run_max, 1);
-                if (m->curve_min)
-                    curve_archive_append(m->id, m->curve_bucket_ts, m->curve_run_min, 2);
-            }
-            // beta380: bez kopiowania do RAM - miniona doba jest juz w hc_/hm_.
-            ESP_LOGI(TAG, "%s: nowa doba, %d kubelkow 5-min zostaje w archiwum",
-                     m->id, m->n_curve);
-            // Reset curve na nowa dobe.
-            m->n_curve = 0;
-            m->curve_sum = 0.0f;
-            m->curve_count = 0;
-            m->curve_bucket_ts = 0;
-            m->curve_run_max = 0.0f;
-            m->curve_run_min = 0.0f;
-            memset(m->curve, 0, HIST_CURVE * sizeof(hist_bucket_t));
-            if (m->curve_max) memset(m->curve_max, 0, HIST_CURVE * sizeof(float));
-            if (m->curve_min) fill_nan(m->curve_min, HIST_CURVE);
-        }
-    }
-
-    // 2. Detekcja przejscia bucketu 5-min - zamknij poprzedni (final srednia).
     if (m->curve_bucket_ts != bucket_ts) {
-        if (m->curve_count > 0 && m->curve_bucket_ts != 0) {
-            float avg = m->curve_sum / (float)m->curve_count;
-            curve_update(m, m->curve_bucket_ts, avg, m->curve_run_max, m->curve_run_min);
-            // FAZA 9b: kubelek jest domkniety - zapisz go do archiwum 5-min.
-            // Jeden zapis na 5 min na pole (60x rzadziej niz archiwum godzinowe,
-            // ktore pisze co ramke) - zuzycie flasha praktycznie bez zmian.
-            curve_archive_append(m->id, m->curve_bucket_ts, avg, 0);
-            // beta370: drugi plik, ten sam rytm zapisu.
-            if (m->curve_max)
-                curve_archive_append(m->id, m->curve_bucket_ts, m->curve_run_max, 1);
-            // beta459: trzeci plik (minima napiec).
-            if (m->curve_min)
-                curve_archive_append(m->id, m->curve_bucket_ts, m->curve_run_min, 2);
-        }
+        curve_close_bucket(m);
         m->curve_bucket_ts = bucket_ts;
         m->curve_sum = 0.0f;
         m->curve_count = 0;
-        m->curve_run_max = value;      // beta370: nowe okno zaczyna sie od tej probki
-        m->curve_run_min = value;      // beta459
     }
-
-    // 3. Dodaj probke do biezacej sredniej + zapisz partial average do curve
-    //    (dzieki temu bufor pokazuje aktualna srednia BIEZACEGO bucketu, nie
-    //    zamknieta poprzednia).
     m->curve_sum += value;
     m->curve_count++;
-    // beta370: maksimum biezacego okna rosnie razem ze srednia, wiec otwarty
-    // kubelek ma juz sensowna obwiednie - nie czeka na domkniecie.
     if (m->curve_count == 1 || value > m->curve_run_max) m->curve_run_max = value;
     if (m->curve_count == 1 || value < m->curve_run_min) m->curve_run_min = value;
-    curve_update(m, bucket_ts, m->curve_sum / (float)m->curve_count, m->curve_run_max,
-                 m->curve_run_min);
 }
 
 // tm_isdst = -1: pozwol mktime wyliczyc czy w tym momencie obowiazuje CEST czy CET.
@@ -618,56 +459,50 @@ static int curve_archive_read_day(const char *id, uint32_t d0, uint32_t d1,
     return hs_crv_read(safe, d0, d1, out, cap, kind);
 }
 
-// beta370: wspolny bufor na dobe maksimow. Uzywany przez odtwarzanie po
-// restarcie i przez budowanie JSON-a - nigdy jednoczesnie (oba pod mutexem
-// historii, a odtwarzanie konczy sie zanim ruszy czytanie doby).
-static hist_bucket_t s_curve_max_buf[HIST_CURVE];
-
-// beta370: po restarcie curve_max[] jest puste, a curve[] wraca z pliku h_ juz
-// z kubelkami sprzed restartu - obwiednia mialaby dziure od polnocy do chwili
-// wlaczenia modulu. Maksima tych kubelkow leza w archiwum, wiec wystarczy jedno
-// czytanie przy wczytywaniu licznika (nie przy kazdym zapytaniu o wykres).
-// beta459: ta sama droga dla minimow (kind 2, tablica curve_min).
-static void curve_env_seed_today(meter_hist_t *m, float *dst, int kind) {
-    if (!m || !m->curve || !dst || m->n_curve <= 0) return;
-    uint32_t now = (uint32_t)time(NULL);
-    if (now < ARC_TS_MIN) return;                 // czas niezsynchronizowany
-    uint32_t d0 = floor_day(now);
-    int n = curve_archive_read_day(m->id, d0, day_end(d0),
-                                   s_curve_max_buf, HIST_CURVE, kind);
-    if (n <= 0) return;
-    // Obie listy sa posortowane rosnaco po ts - jedno przejscie scalajace.
-    int j = 0, hit = 0;
-    for (int i = 0; i < m->n_curve && j < n; i++) {
-        while (j < n && s_curve_max_buf[j].ts < m->curve[i].ts) j++;
-        if (j < n && s_curve_max_buf[j].ts == m->curve[i].ts) {
-            dst[i] = s_curve_max_buf[j].total;
-            j++; hit++;
+// beta460: krzywa 5-min doby [d0, d1) = domkniete kubelki z archiwum c/
+// plus OTWARTY kubelek z RAM (gdy nalezy do tej doby). Obwiednie out_max /
+// out_min sa opcjonalne i scalane wprost z plikow m/ i n/ - bez bufora
+// posredniego (dotad dwa stale bufory po 2,3 KB w .bss).
+// Umowa jak dotad: out_max < srednia albo out_min NAN = brak danych.
+// m moze byc NULL (licznik niezaladowany) - wtedy samo archiwum.
+static int curve_day_fill(meter_hist_t *m, const char *id, uint32_t d0, uint32_t d1,
+                          hist_bucket_t *out, float *out_max, float *out_min, int cap) {
+    if (!id || !out || cap <= 0) return 0;
+    int n = curve_archive_read_day(id, d0, d1, out, cap, 0);
+    int open_at = -1;
+    if (m && m->curve_count > 0 && m->curve_bucket_ts >= d0 && m->curve_bucket_ts < d1) {
+        uint32_t bts = m->curve_bucket_ts;
+        int at = n;
+        if (n > 0 && out[n - 1].ts >= bts)
+            at = (out[n - 1].ts == bts) ? n - 1 : -1;   // zapisany przez flush
+        if (at >= 0 && at < cap) {
+            out[at].ts = bts;
+            // FAZA 5a: ostatni punkt to ostatnia ramka (jak na dashboardzie),
+            // nie srednia z kilku pierwszych ramek otwartego okna.
+            out[at].total = (m->last_ts >= bts) ? m->last_total
+                                                : m->curve_sum / (float)m->curve_count;
+            if (at == n) n++;
+            open_at = at;
         }
     }
-    if (hit > 0)
-        ESP_LOGI(TAG, "%s: odtworzono %d %s 5-min z archiwum", m->id, hit,
-                 kind == 2 ? "minimow" : "maksimow");
-}
-static void curve_max_seed_today(meter_hist_t *m) {
-    if (!m) return;
-    curve_env_seed_today(m, m->curve_max, 1);
-    curve_env_seed_today(m, m->curve_min, 2);
-}
-
-// Krzywa dnia z RAM (z pliku h_) dopisana do archiwum 5-min, jesli archiwum
-// jej nie ma (np. kopia zapasowa bez krzywych). Rekordy, ktore archiwum juz
-// zna, sa pomijane - przy normalnej pracy nic sie nie zapisuje.
-static void curve_archive_seed(meter_hist_t *m) {
-    if (!s_fs_ok || !m || m->cumulative || !m->curve || m->n_curve <= 0) return;
+    if (n <= 0) return 0;
     char safe[SAFE_KEY_MAX + 1];
-    safe_key(m->id, safe);
-    // Ostatni kubelek to srednia sprzed restartu - lepsza niz dziura; gdy ten
-    // kubelek jeszcze trwa, jego domkniecie nadpisze rekord (ten sam ts).
-    int n = m->n_curve;
-    int k = 0;
-    while (k < n && (m->curve[k].ts < ARC_TS_MIN || m->curve[k].ts > ARC_TS_MAX)) k++;
-    if (k < n) hs_crv_put_many(safe, m->curve + k, n - k, 0);
+    safe_key(id, safe);
+    if (out_max) {
+        for (int i = 0; i < n; i++) out_max[i] = 0.0f;
+        if (curve_max_wanted(id)) {
+            hs_crv_merge(safe, d0, d1, out, n, out_max, 1);
+            if (open_at >= 0) out_max[open_at] = m->curve_run_max;
+        }
+    }
+    if (out_min) {
+        for (int i = 0; i < n; i++) out_min[i] = NAN;
+        if (curve_min_wanted(id)) {
+            hs_crv_merge(safe, d0, d1, out, n, out_min, 2);
+            if (open_at >= 0) out_min[open_at] = m->curve_run_min;
+        }
+    }
+    return n;
 }
 
 // Uzupelnij archiwum godzinami z RAM nowszymi niz jego ostatni rekord (plik h_
@@ -811,9 +646,10 @@ static bool save_meter_raw(meter_hist_t *m) {
     W(&m->n_months, sizeof(int));  WARR(m->months, sizeof(hist_bucket_t), m->n_months);
     W(&m->n_years, sizeof(int));   WARR(m->years,  sizeof(hist_bucket_t), m->n_years);
     W(&m->cumulative, sizeof(int));
-    W(&m->n_curve, sizeof(int));
-    if (m->curve && m->n_curve > 0)
-        WARR(m->curve, sizeof(hist_bucket_t), m->n_curve);
+    // beta460: krzywa dnia nie siedzi w RAM (jest w archiwum c/). Pole zostaje
+    // w ukladzie pliku, zawsze puste - starsze firmware wczyta je bez bledu.
+    int nc0 = 0;
+    W(&nc0, sizeof(int));
     // Baza doby NA KONCU pliku (stare h_*.bin nadal sie wczytuja). Musi przezyc
     // restart: bez niej modul uruchomiony ponownie w srodku doby nie ma od czego
     // liczyc zuzycia i wykres dnia byl pusty.
@@ -875,7 +711,6 @@ static bool load_meter(meter_hist_t *m, const char *id) {
     char path[64]; meter_path(id, path, sizeof(path));
     FILE *f = fopen(path, "rb");
     if (!f) return false;
-    free_curve(m);            // wskaznik zaraz zniknie w memset - nie wyciekaj
     memset(m, 0, sizeof(*m));
     strncpy(m->id, id, sizeof(m->id) - 1);
     m->used = true;
@@ -949,21 +784,27 @@ static bool load_meter(meter_hist_t *m, const char *id) {
     }
 
     // Krzywa dnia - dopisana na koncu w nowszych wersjach; brak = 0 punktow.
+    // beta460: krzywa nie wraca juz do RAM. Plik sprzed aktualizacji niesie
+    // biezaca dobe - kubelki, ktorych archiwum c/ jeszcze nie ma (np. kopia
+    // zapasowa bez krzywych), dopisujemy do niego. Nowsze sa tam juz zawsze.
     int nc = 0;
-    size_t got_nc = fread(&nc, sizeof(int), 1, f);
-    if (got_nc == 1) {
+    if (fread(&nc, sizeof(int), 1, f) == 1) {
         if (v1) crc = hist_crc32_update(crc, &nc, sizeof(int));
         if (nc < 0 || nc > HIST_CURVE) nc = 0;
-        m->n_curve = nc;
-        if (nc > 0 && ensure_curve(m)) {
-            size_t got_c = fread(m->curve, sizeof(hist_bucket_t), nc, f);
-            if (v1) crc = hist_crc32_update(crc, m->curve, got_c * sizeof(hist_bucket_t));
-            m->n_curve = (int)got_c;
-        } else {
-            m->n_curve = 0;
+        char safe[SAFE_KEY_MAX + 1];
+        safe_key(id, safe);
+        hist_bucket_t chunk[16];
+        while (nc > 0) {
+            int want = nc < 16 ? nc : 16;
+            int got = (int)fread(chunk, sizeof(hist_bucket_t), want, f);
+            if (v1) crc = hist_crc32_update(crc, chunk, (size_t)got * sizeof(hist_bucket_t));
+            int k = 0;
+            for (int i = 0; i < got; i++)
+                if (chunk[i].ts >= ARC_TS_MIN && chunk[i].ts <= ARC_TS_MAX) chunk[k++] = chunk[i];
+            if (k > 0 && !m->cumulative) hs_crv_put_many(safe, chunk, k, 0);
+            nc -= got;
+            if (got < want) break;
         }
-    } else {
-        m->n_curve = 0;
     }
 
     // Baza doby - dopisana na koncu w nowszych wersjach; brak w starym pliku = 0.
@@ -1038,7 +879,6 @@ static meter_hist_t *find_meter(const char *id, bool create) {
         if (!s_meters[i] || !s_meters[i]->used) {
             meter_hist_t *sl = slot_get(i);
             if (!sl) continue;                 // brak RAM - sprobuj kolejny slot
-            free_curve(sl);                    // wskaznik zniknie w memset
             memset(sl, 0, sizeof(meter_hist_t));
             strncpy(sl->id, id, sizeof(sl->id) - 1);
             sl->used = true;
@@ -1099,7 +939,6 @@ bool history_fs_rebuild(void) {
     hist_lock(__func__);
     for (int i = 0; i < MAX_HIST_METERS; i++) {
         if (s_meters[i]) {
-            free_curve(s_meters[i]);
             free(s_meters[i]);
             s_meters[i] = NULL;
         }
@@ -1189,33 +1028,10 @@ size_t history_ram_bytes(int *slots) {
         if (!s_meters[i]) continue;
         b += sizeof(meter_hist_t);
         if (s_meters[i]->used) n++;
-        if (s_meters[i]->curve)     b += HIST_CURVE * sizeof(hist_bucket_t);
-        if (s_meters[i]->curve_max) b += HIST_CURVE * sizeof(float);
-        if (s_meters[i]->curve_min) b += HIST_CURVE * sizeof(float);
     }
     hist_unlock();
     if (slots) *slots = n;
     return b;
-}
-
-size_t history_free_curves(void) {
-    // Krzywe 5-minutowe (2,3 KB, z buforem "wczoraj" 4,6 KB na pole) sa
-    // odtwarzalne - po restarcie i tak buduja sie od nowa, a dane godzinowe
-    // zostaja. Zwalniamy je przed OTA, bo TLS do GitHuba
-    // potrzebuje sporego, spojnego kawalka sterty.
-    size_t freed = 0;
-    hist_lock(__func__);
-    for (int i = 0; i < MAX_HIST_METERS; i++) {
-        if (!s_meters[i]) continue;
-        if (s_meters[i]->curve)     freed += HIST_CURVE * sizeof(hist_bucket_t);
-        // beta370: obwiednie tez sa odtwarzalne - siedza w hm_ na flashu.
-        if (s_meters[i]->curve_max) freed += HIST_CURVE * sizeof(float);
-        if (s_meters[i]->curve_min) freed += HIST_CURVE * sizeof(float);   // beta459
-        if (s_meters[i]->curve) free_curve(s_meters[i]);
-    }
-    hist_unlock();
-    ESP_LOGI(TAG, "Zwolniono %u B buforow krzywych (OTA)", (unsigned)freed);
-    return freed;
 }
 
 // Suma zuzycia za dobe liczona DOKLADNIE tak, jak rysuje ja panel: przez
@@ -1296,14 +1112,13 @@ void history_set_tracked(const char *id_hex, bool tracked) {
         s_tracked_count--;
         tracked_save();
         ESP_LOGI(TAG, "Sledzenie WYLACZONE: %s (%d/%d)", id_hex, s_tracked_count, MAX_TRACKED);
-        // Zwolnij slot RAM (2,9 KB + ewentualne krzywe 2 x 2,3 KB) - inaczej wisialby do
+        // Zwolnij slot RAM (2,9 KB) - inaczej wisialby do
         // restartu. Pliki na flashu zostaja, wiec ponowne wlaczenie sledzenia
         // odzyskuje historie.
         for (int i = 0; i < MAX_HIST_METERS; i++) {
             if (s_meters[i] && s_meters[i]->used &&
                 strcasecmp(s_meters[i]->id, id_hex) == 0) {
                 save_meter(s_meters[i]);
-                free_curve(s_meters[i]);
                 free(s_meters[i]);
                 s_meters[i] = NULL;
                 break;
@@ -1427,7 +1242,6 @@ void history_init(void) {
         if (m) {
             loaded++;
             archive_rebuild_from_hours(m);  // uzupelnij archiwum z godzin w RAM
-            curve_archive_seed(m);
             // Diagnostyka retencji: zasieg archiwum w logu przy kazdym starcie.
             char safe[SAFE_KEY_MAX + 1];
             safe_key(m->id, safe);
@@ -1457,7 +1271,6 @@ static meter_hist_t *get_or_load(const char *id, bool create_if_missing) {
     }
     if (load_meter(slot, id)) {
         restore_from_archive(slot);   // scal swiezszy stan z archiwum ha_ (po restarcie)
-        curve_max_seed_today(slot);   // beta370: obwiednia biezacej doby z hm_
         return slot;   // wczytano z dysku
     }
     // brak pliku
@@ -1467,7 +1280,6 @@ static meter_hist_t *get_or_load(const char *id, bool create_if_missing) {
         return slot;
     }
     // nie tworzymy - zwolnij slot
-    free_curve(slot);
     slot->used = false;
     return NULL;
 }
@@ -2011,11 +1823,11 @@ int history_debug_day(const char *key, uint32_t day_ts, char *buf, int cap) {
     bool ram_covers = (m->n_hours > 0 && m->hours[0].ts <= d0);
     n += snprintf(buf + n, cap - n,
         ",\"cumulative\":%d,\"kind\":%d,\"last_ts\":%u,\"last_total\":%.3f"
-        ",\"n_hours\":%d,\"hours0_ts\":%u,\"hoursN_ts\":%u,\"ram_covers\":%s,\"n_curve\":%d",
+        ",\"n_hours\":%d,\"hours0_ts\":%u,\"hoursN_ts\":%u,\"ram_covers\":%s,\"curve_open\":%d",
         m->cumulative, m->kind, (unsigned)m->last_ts, (double)m->last_total,
         m->n_hours, (unsigned)(m->n_hours ? m->hours[0].ts : 0),
         (unsigned)(m->n_hours ? m->hours[m->n_hours-1].ts : 0),
-        ram_covers ? "true" : "false", m->n_curve);
+        ram_covers ? "true" : "false", m->curve_count);
     int ram_in_day = 0;
     for (int i = 0; i < m->n_hours; i++)
         if (m->hours[i].ts >= d0 && m->hours[i].ts < d1) ram_in_day++;
@@ -2094,79 +1906,30 @@ static int day_json(const char *id_hex, uint32_t day_ts, char *buf, int buf_cap,
     // day_ts pasuje do zadanej doby (symetryczny wykres wczoraj/dzis 5-min).
     // Inaczej curve biezaca (jak dotad). Dla dni starszych niz wczoraj -
     // fallback do godzinnego archiwum ha_*.bin (kod ponizej).
-    bool use_curve = false;
-    hist_bucket_t *curve_src = NULL;
-    int curve_src_n = 0;
-    // beta370: zrodlo obwiedni maksimow. Z RAM idzie tablica rownolegla do
-    // curve_src (te same indeksy); z flasha - osobna lista z wlasnymi ts,
-    // scalana po znaczniku czasu.
-    const float *curve_src_max = NULL;
-    int max_flash_n = 0;
-    if (m && !cumulative && m->curve && m->n_curve > 0) {
-        bool has_day = false;
-        for (int i = 0; i < m->n_curve; i++) {
-            if (m->curve[i].ts >= d0 && m->curve[i].ts < d1) { has_day = true; break; }
-        }
-        if (has_day) {
-            bool is_current_day = (m->last_ts >= d0 && m->last_ts < d1);
-            bool fully_covered  = (m->curve[0].ts <= d0);   // ring zaczyna sie przed doba
-            // Dzien historyczny tylko CZESCIOWO zahaczony przez ring (np. koncowka
-            // wczorajszej doby) NIE moze przeslaniac pelnych 24 godzin z archiwum.
-            use_curve = is_current_day || fully_covered;
-            if (use_curve) {
-                curve_src = m->curve;
-                curve_src_n = m->n_curve;
-                curve_src_max = m->curve_max;     // beta370
+    // beta460: krzywa 5-min doby (takze dzisiejszej) z archiwum + otwarty
+    // kubelek z RAM. Bufory tylko na czas budowania odpowiedzi.
+    if (m && !cumulative && try_curve_arc) {
+        hist_bucket_t *cs = malloc(HIST_CURVE * sizeof(hist_bucket_t));
+        float *cmx = cs ? malloc(HIST_CURVE * sizeof(float)) : NULL;
+        int cn = cs ? curve_day_fill(m, id_hex, d0, d1, cs, cmx, NULL, HIST_CURVE) : 0;
+        if (cn > 0) {
+            int n2 = snprintf(buf, buf_cap,
+                              "{\"id\":\"%s\",\"kind\":%d,\"cumulative\":0,\"curve\":1,\"points\":[",
+                              id_hex ? id_hex : "", kind);
+            for (int i = 0; i < cn && n2 < buf_cap - 72; i++) {
+                n2 += snprintf(buf + n2, buf_cap - n2, "%s{\"t\":%u,\"v\":%.3f",
+                               i ? "," : "", (unsigned)cs[i].ts, cs[i].total);
+                // beta370: maksimum kubelka jako "m"; mniejsze od sredniej = brak.
+                if (cmx && cmx[i] >= cs[i].total)
+                    n2 += snprintf(buf + n2, buf_cap - n2, ",\"m\":%.3f", cmx[i]);
+                n2 += snprintf(buf + n2, buf_cap - n2, "}");
             }
+            n2 += snprintf(buf + n2, buf_cap - n2, "]}");
+            free(cs); free(cmx);
+            hist_unlock();
+            return n2;
         }
-    }
-    // FAZA 9b: brak krzywej w RAM, ale pole jest chwilowe - sprobuj archiwum
-    // 5-min na flashu, zanim spadniemy do slupkow godzinowych.
-    static hist_bucket_t s_curve_day_buf[HIST_CURVE];
-    if (!use_curve && m && !cumulative && try_curve_arc) {
-        int na = curve_archive_read_day(id_hex, d0, d1, s_curve_day_buf, HIST_CURVE, false);
-        if (na > 0) {
-            curve_src = s_curve_day_buf; curve_src_n = na; use_curve = true;
-            // beta370: maksima dla tej samej doby, osobny plik.
-            max_flash_n = curve_archive_read_day(id_hex, d0, d1,
-                                                 s_curve_max_buf, HIST_CURVE, true);
-        }
-    }
-
-    if (use_curve && curve_src) {
-        int n2 = snprintf(buf, buf_cap,
-                          "{\"id\":\"%s\",\"kind\":%d,\"cumulative\":0,\"curve\":1,\"points\":[",
-                          id_hex ? id_hex : "", kind);
-        bool first2 = true;
-        int jmx = 0;   // beta370: kursor po liscie maksimow z flasha
-        for (int i = 0; i < curve_src_n && n2 < buf_cap - 72; i++) {
-            uint32_t t = curve_src[i].ts;
-            if (t < d0 || t >= d1) continue;
-            n2 += snprintf(buf + n2, buf_cap - n2, "%s{\"t\":%u,\"v\":%.3f",
-                           first2 ? "" : ",", (unsigned)t, curve_src[i].total);
-            // beta370: maksimum kubelka jako pole "m". Umowa: maksimum okna nie
-            // moze byc MNIEJSZE od jego sredniej, wiec wartosc mniejsza znaczy
-            // "nie mam tych danych" - kubelek sprzed aktualizacji albo pole
-            // spoza curve_max_wanted(). Wtedy pola po prostu nie wypisujemy
-            // i panel rysuje sama linie, dokladnie jak przed ta wersja.
-            float mv = 0.0f;
-            if (curve_src_max) {
-                mv = curve_src_max[i];
-            } else if (max_flash_n > 0) {
-                while (jmx < max_flash_n && s_curve_max_buf[jmx].ts < t) jmx++;
-                if (jmx < max_flash_n && s_curve_max_buf[jmx].ts == t)
-                    mv = s_curve_max_buf[jmx].total;
-            }
-            if (mv >= curve_src[i].total)
-                n2 += snprintf(buf + n2, buf_cap - n2, ",\"m\":%.3f", mv);
-            // beta459: minimum ("n") podaje tylko history_curve_day - ta sciezka
-            // (brak RAM na bufor w API) zostaje przy sredniej i maksimum.
-            n2 += snprintf(buf + n2, buf_cap - n2, "}");
-            first2 = false;
-        }
-        n2 += snprintf(buf + n2, buf_cap - n2, "]}");
-        hist_unlock();
-        return n2;
+        free(cs); free(cmx);
     }
 
     int n = snprintf(buf, buf_cap, "{\"id\":\"%s\",\"kind\":%d,\"cumulative\":%d,\"points\":[",
@@ -2746,7 +2509,12 @@ bool history_import_commit(const char *name) {
 void history_flush(void) {
     hist_lock(__func__);
     for (int i = 0; i < MAX_HIST_METERS; i++) {
-        if (s_meters[i] && s_meters[i]->used) save_meter(s_meters[i]);
+        if (s_meters[i] && s_meters[i]->used) {
+            save_meter(s_meters[i]);
+            // beta460: otwarty kubelek 5-min do archiwum, zeby restart nie
+            // zostawil dziury w krzywej dnia (domkniecie nadpisze ten rekord).
+            if (!s_meters[i]->cumulative) curve_close_bucket(s_meters[i]);
+        }
     }
     hist_unlock();
     ESP_LOGI(TAG, "Historia zrzucona na flash (flush)");
@@ -2761,71 +2529,9 @@ int history_curve_day(const char *key, uint32_t day_ts, hist_bucket_t *out,
     if (m && !m->cumulative) {
         uint32_t d0 = floor_day(day_ts), d1 = day_end(d0);
 
-        // Krzywa dnia biezacego (gdy szukana doba to "dzisiaj" wg last_ts
-        // albo ring w calosci ja pokrywa). Wczoraj i starsze - z hc_/hm_ nizej.
-        if (m->curve && m->n_curve > 0) {
-            bool is_current_day = (m->last_ts >= d0 && m->last_ts < d1);
-            bool fully_covered  = (m->curve[0].ts <= d0);
-            if (is_current_day || fully_covered) {
-                for (int i = 0; i < m->n_curve && n < cap; i++) {
-                    if (m->curve[i].ts < d0 || m->curve[i].ts >= d1) continue;
-                    if (out_max) out_max[n] = m->curve_max ? m->curve_max[i] : 0.0f;
-                    if (out_min) out_min[n] = m->curve_min ? m->curve_min[i] : NAN;
-                    out[n++] = m->curve[i];
-                }
-            }
-            // FAZA 5a fix: nadpisz OSTATNI punkt biezacym last_total, zeby "teraz"
-            // na wykresie historii bylo identyczne z dashboardem. Bez tego ostatni
-            // punkt to running average jeszcze otwartego 5-min bucketu (curve_sum
-            // /curve_count po kilku ramkach) - a dashboard pokazuje ostatnia
-            // ramke wprost. Zamkniete buckety zostaja jako srednia z okna
-            // (intencja FAZY 5a). Ruszamy tylko out[] zwracanego do JSON,
-            // m->curve[] pozostaje z running average dla wewnetrznej logiki.
-            if (n > 0 && m->curve_bucket_ts != 0 &&
-                out[n-1].ts == m->curve_bucket_ts &&
-                m->last_ts >= m->curve_bucket_ts) {
-                out[n-1].total = m->last_total;
-                // beta370: maksimum otwartego kubelka obejmuje takze te ostatnia
-                // ramke, wiec po podmianie sredniej na last_total relacja
-                // "maksimum >= wartosc" nadal sie trzyma.
-                if (out_max) out_max[n-1] = m->curve_run_max;
-                if (out_min && m->curve_min) out_min[n-1] = m->curve_run_min;
-            }
-        }
-
-        // FAZA 9b: dni STARSZE niz wczoraj - z archiwum 5-min na flashu
-        // (hc_*.bin). Wczesniej w tym miejscu zwracalismy 0 punktow i API
-        // schodzilo do slupkow godzinowych; dlatego 5-min widac bylo tylko
-        // przez dwie doby trzymane w RAM.
-        if (n == 0) {
-            n = curve_archive_read_day(m->id, d0, d1, out, cap, false);
-            // beta370: maksima tej samej doby leza w osobnym pliku i maja wlasne
-            // znaczniki czasu - scalamy je z krzywa jednym przejsciem po obu
-            // listach (obie rosnaco po ts).
-            if (n > 0 && out_max) {
-                for (int i = 0; i < n; i++) out_max[i] = 0.0f;
-                int nm = curve_archive_read_day(m->id, d0, d1, s_curve_max_buf,
-                                                HIST_CURVE, true);
-                int j = 0;
-                for (int i = 0; i < n && j < nm; i++) {
-                    while (j < nm && s_curve_max_buf[j].ts < out[i].ts) j++;
-                    if (j < nm && s_curve_max_buf[j].ts == out[i].ts)
-                        out_max[i] = s_curve_max_buf[j++].total;
-                }
-            }
-            // beta459: minima napiec - trzeci plik, to samo scalanie.
-            if (n > 0 && out_min) {
-                for (int i = 0; i < n; i++) out_min[i] = NAN;
-                int nm = curve_min_wanted(m->id)
-                       ? curve_archive_read_day(m->id, d0, d1, s_curve_max_buf, HIST_CURVE, 2) : 0;
-                int j = 0;
-                for (int i = 0; i < n && j < nm; i++) {
-                    while (j < nm && s_curve_max_buf[j].ts < out[i].ts) j++;
-                    if (j < nm && s_curve_max_buf[j].ts == out[i].ts)
-                        out_min[i] = s_curve_max_buf[j++].total;
-                }
-            }
-        }
+        // beta460: wszystkie doby, takze dzisiejsza, z archiwum 5-min +
+        // otwarty kubelek z RAM (szczegoly w curve_day_fill).
+        n = curve_day_fill(m, m->id, d0, d1, out, out_max, out_min, cap);
     }
     hist_unlock();
     return n;

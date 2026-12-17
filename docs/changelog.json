@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta459",
+   "data": "2026-12-17",
+   "godz": "07:15",
+   "kat": "Nowość",
+   "opis": "Minimum napięcia w krzywej 5-min, pogoda wstrzymana na czas aktualizacji, komunikat o braku RAM"
+  },
+  {
    "v": "v1.0.0-beta458",
    "data": "2026-12-14",
    "godz": "20:48",

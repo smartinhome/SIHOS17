@@ -217,13 +217,18 @@ static void exp_flush(exp_out_t *o) {
 }
 
 #define EXP_BUF 2048
-static void exp_line(exp_out_t *o, uint32_t ts, float v, bool has_max, float mx) {
-    if (o->n > EXP_BUF - 64) exp_flush(o);
-    if (has_max)
-        o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, "%u;%.3f;%.3f\n",
-                         (unsigned)ts, (double)v, (double)mx);
-    else
-        o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, "%u;%.3f\n", (unsigned)ts, (double)v);
+// beta459: 5-min dla napiec ma czwarta kolumne - minimum: "ts;sr;max;min".
+// Brakujace maksimum przy obecnym minimum zostaje pustym polem.
+static void exp_line(exp_out_t *o, uint32_t ts, float v, bool has_max, float mx,
+                     bool has_min, float mn) {
+    if (o->n > EXP_BUF - 80) exp_flush(o);
+    o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, "%u;%.3f", (unsigned)ts, (double)v);
+    if (has_max || has_min) {
+        if (has_max) o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, ";%.3f", (double)mx);
+        else         o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, ";");
+    }
+    if (has_min) o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, ";%.3f", (double)mn);
+    o->n += snprintf(o->buf + o->n, EXP_BUF - o->n, "\n");
 }
 
 static esp_err_t handle_history_export(httpd_req_t *req) {
@@ -261,9 +266,13 @@ static esp_err_t handle_history_export(httpd_req_t *req) {
     int cap = crv ? 300 : 800;   // doba 5-min (do 25 h) / miesiac godzin z poprzednikiem
     hist_bucket_t *a = malloc(cap * sizeof(hist_bucket_t));
     hist_bucket_t *b = crv ? malloc(cap * sizeof(hist_bucket_t)) : NULL;
+    // beta459: minima tylko dla napiec - dla innych pol bez trzeciego bufora
+    const char *fld = strchr(id, ':');
+    bool want_min = crv && fld && strncmp(fld + 1, "napiecie", 8) == 0;
+    hist_bucket_t *c = want_min ? malloc(cap * sizeof(hist_bucket_t)) : NULL;
     char *buf = malloc(EXP_BUF);
-    if (!a || !buf || (crv && !b)) {
-        free(a); free(b); free(buf);
+    if (!a || !buf || (crv && !b) || (want_min && !c)) {
+        free(a); free(b); free(c); free(buf);
         httpd_resp_send_500(req);
         return ESP_OK;
     }
@@ -278,7 +287,7 @@ static esp_err_t handle_history_export(httpd_req_t *req) {
             if (m1 <= m) break;
             uint32_t f = m < from ? from : m, t = m1 < to ? m1 : to;
             int k = history_export_hours(id, f, t, first, a, cap);
-            for (int i = 0; i < k; i++) exp_line(&o, a[i].ts, a[i].total, false, 0);
+            for (int i = 0; i < k; i++) exp_line(&o, a[i].ts, a[i].total, false, 0, false, 0);
             first = false;
             m = m1;
         }
@@ -287,19 +296,23 @@ static esp_err_t handle_history_export(httpd_req_t *req) {
             uint32_t d1 = history_next_day(d);
             if (d1 <= d) break;
             uint32_t f = d < from ? from : d, t = d1 < to ? d1 : to;
-            int na = history_export_curve(id, f, t, false, a, cap);
-            int nb = history_export_curve(id, f, t, true, b, cap);
-            for (int i = 0, j = 0; i < na; i++) {
+            int na = history_export_curve(id, f, t, 0, a, cap);
+            int nb = history_export_curve(id, f, t, 1, b, cap);
+            int nc = want_min ? history_export_curve(id, f, t, 2, c, cap) : 0;
+            for (int i = 0, j = 0, k = 0; i < na; i++) {
                 while (j < nb && b[j].ts < a[i].ts) j++;
+                while (k < nc && c[k].ts < a[i].ts) k++;
                 bool hm = (j < nb && b[j].ts == a[i].ts);
-                exp_line(&o, a[i].ts, a[i].total, hm, hm ? b[j].total : 0);
+                bool hn = (k < nc && c[k].ts == a[i].ts);
+                exp_line(&o, a[i].ts, a[i].total, hm, hm ? b[j].total : 0,
+                         hn, hn ? c[k].total : 0);
             }
             d = d1;
         }
     }
     exp_flush(&o);
     if (o.err == ESP_OK) httpd_resp_send_chunk(req, NULL, 0);
-    free(a); free(b); free(buf);
+    free(a); free(b); free(c); free(buf);
     return ESP_OK;
 }
 
@@ -330,8 +343,10 @@ static esp_err_t handle_history_day(httpd_req_t *req) {
     // beta370: obwiednia maksimow. Brak RAM na te tablice nie jest bledem -
     // wykres narysuje sie wtedy bez tla, jak przed ta wersja.
     float *pmax = pts ? malloc(HIST_CURVE * sizeof(float)) : NULL;
+    // beta459: obwiednia minimow (napiecia) - tak samo opcjonalna jak maksima.
+    float *pmin = pts ? malloc(HIST_CURVE * sizeof(float)) : NULL;
     if (pts) {
-        int np = history_curve_day(id, day_ts, pts, pmax, HIST_CURVE);
+        int np = history_curve_day(id, day_ts, pts, pmax, pmin, HIST_CURVE);
         curve_tried = true;
         if (np > 0) {
             httpd_resp_set_type(req, "application/json");
@@ -346,8 +361,11 @@ static esp_err_t handle_history_day(httpd_req_t *req) {
                 // sama linie (doby sprzed tej wersji wygladaja jak dotad).
                 if (pmax && pmax[i] >= pts[i].total)
                     n += snprintf(chunk + n, sizeof(chunk) - n, ",\"m\":%.3f", pmax[i]);
+                // beta459: minimum jako "n"; NAN albo wiecej od sredniej = brak.
+                if (pmin && isfinite(pmin[i]) && pmin[i] <= pts[i].total)
+                    n += snprintf(chunk + n, sizeof(chunk) - n, ",\"n\":%.3f", pmin[i]);
                 n += snprintf(chunk + n, sizeof(chunk) - n, "}");
-                if (n > (int)sizeof(chunk) - 80) {
+                if (n > (int)sizeof(chunk) - 120) {
                     httpd_resp_send_chunk(req, chunk, n);
                     n = 0;
                 }
@@ -355,12 +373,12 @@ static esp_err_t handle_history_day(httpd_req_t *req) {
             n += snprintf(chunk + n, sizeof(chunk) - n, "]}");
             httpd_resp_send_chunk(req, chunk, n);
             httpd_resp_send_chunk(req, NULL, 0);
-            free(pts); free(pmax);
+            free(pts); free(pmax); free(pmin);
             return ESP_OK;
         }
         free(pts);
     }
-    free(pmax);
+    free(pmax); free(pmin);
 
     // Pola kumulacyjne (slupki godzinowe) - dotychczasowa sciezka buforowana.
     char *buf = malloc(12288);

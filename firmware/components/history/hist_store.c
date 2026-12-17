@@ -59,8 +59,11 @@ static void last_path(char *out, int cap, const char *safe) {
     snprintf(out, cap, "%s/a/%s/last.bin", hs_root, safe);
 }
 
-static void crv_path(char *out, int cap, const char *safe, uint32_t ws, bool maxfile) {
-    snprintf(out, cap, "%s/%c/%s/%08d.bin", hs_root, maxfile ? 'm' : 'c', safe, ymd_of(ws));
+// beta459: rodzaj krzywej - 0 srednie (c/), 1 maksima (m/), 2 minima (n/).
+static char crv_dir(int kind) { return kind == 2 ? 'n' : (kind ? 'm' : 'c'); }
+
+static void crv_path(char *out, int cap, const char *safe, uint32_t ws, int kind) {
+    snprintf(out, cap, "%s/%c/%s/%08d.bin", hs_root, crv_dir(kind), safe, ymd_of(ws));
 }
 
 static long file_size(FILE *f) {
@@ -302,9 +305,9 @@ void hs_iter_close(hs_iter_t *it) {
 // ======================= krzywa 5-min =======================
 
 // Usun pliki tygodni starszych niz okno przechowywania (dla jednego klucza).
-static void crv_prune_key(const char *safe, bool maxfile, uint32_t now_ts) {
+static void crv_prune_key(const char *safe, int kind, uint32_t now_ts) {
     int cut = ymd_of(week_start(now_ts - HS_CRV_KEEP_DAYS * 86400u));
-    char d[80]; snprintf(d, sizeof(d), "%s/%c/%s", hs_root, maxfile ? 'm' : 'c', safe);
+    char d[80]; snprintf(d, sizeof(d), "%s/%c/%s", hs_root, crv_dir(kind), safe);
     DIR *dir = opendir(d);
     if (!dir) return;
     char victims[16][16];
@@ -323,10 +326,10 @@ static void crv_prune_key(const char *safe, bool maxfile, uint32_t now_ts) {
     }
 }
 
-bool hs_crv_put(const char *safe, uint32_t bucket_ts, float v, bool maxfile) {
-    char p[96]; crv_path(p, sizeof(p), safe, week_start(bucket_ts), maxfile);
+bool hs_crv_put(const char *safe, uint32_t bucket_ts, float v, int kind) {
+    char p[96]; crv_path(p, sizeof(p), safe, week_start(bucket_ts), kind);
     if (!exists(p)) {                       // nowy tydzien: sprzatnij stare, zrob miejsce
-        crv_prune_key(safe, maxfile, bucket_ts);
+        crv_prune_key(safe, kind, bucket_ts);
         hs_ensure_space();
     }
     int r = put_rec(p, bucket_ts, v);
@@ -334,12 +337,12 @@ bool hs_crv_put(const char *safe, uint32_t bucket_ts, float v, bool maxfile) {
     return r >= 0;
 }
 
-bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, bool maxfile) {
+bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, int kind) {
     bool ok = true;
     int i = 0;
     while (i < n) {
         uint32_t ws = week_start(recs[i].ts);
-        char p[96]; crv_path(p, sizeof(p), safe, ws, maxfile);
+        char p[96]; crv_path(p, sizeof(p), safe, ws, kind);
         if (!exists(p)) hs_ensure_space();
         errno = 0;
         FILE *f = fopen(p, "r+b");
@@ -362,14 +365,14 @@ bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, bool ma
 }
 
 int hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
-                hist_bucket_t *out, int cap, bool maxfile) {
+                hist_bucket_t *out, int cap, int kind) {
     if (d1 <= d0 || cap <= 0) return 0;
     uint32_t ws[2] = { week_start(d0), week_start(d1 - 1) };
     int nw = (ws[1] != ws[0]) ? 2 : 1;
     int n = 0;
     uint32_t prev = 0;
     for (int w = 0; w < nw && n < cap; w++) {
-        char p[96]; crv_path(p, sizeof(p), safe, ws[w], maxfile);
+        char p[96]; crv_path(p, sizeof(p), safe, ws[w], kind);
         FILE *f = fopen(p, "rb");
         if (!f) continue;
         hist_bucket_t chunk[64];
@@ -387,21 +390,21 @@ int hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
     return n;
 }
 
-bool hs_crv_any(const char *safe, uint32_t ts, bool maxfile) {
-    char p[96]; crv_path(p, sizeof(p), safe, week_start(ts), maxfile);
+bool hs_crv_any(const char *safe, uint32_t ts, int kind) {
+    char p[96]; crv_path(p, sizeof(p), safe, week_start(ts), kind);
     return exists(p);
 }
 
 // ======================= utrzymanie miejsca =======================
 
-// Najstarszy plik krzywej (oba katalogi) poza biezacym tygodniem.
+// Najstarszy plik krzywej (katalogi c/, m/, n/) poza biezacym tygodniem.
 static bool delete_oldest_curve(void) {
     uint32_t now = (uint32_t)time(NULL);
     int keep_from = (now >= HS_TS_MIN) ? ymd_of(week_start(now)) : 99999999;
     char best[112] = { 0 };
     int best_v = 0x7FFFFFFF;
-    for (int c = 0; c < 2; c++) {
-        char d0[64]; snprintf(d0, sizeof(d0), "%s/%c", hs_root, c ? 'm' : 'c');
+    for (int c = 0; c < 3; c++) {
+        char d0[64]; snprintf(d0, sizeof(d0), "%s/%c", hs_root, crv_dir(c));
         DIR *top = opendir(d0);
         if (!top) continue;
         struct dirent *k;
@@ -686,7 +689,7 @@ bool hs_rel_ok(const char *rel) {
     if (strcmp(rel, "tracked.txt") == 0) return true;
     if (n > 6 && strncmp(rel, "h_", 2) == 0 && strcmp(rel + n - 4, ".bin") == 0)
         return key_ok(rel + 2, n - 6);
-    if (n < 4 || (rel[0] != 'a' && rel[0] != 'c' && rel[0] != 'm') || rel[1] != '/') return false;
+    if (n < 4 || (rel[0] != 'a' && rel[0] != 'c' && rel[0] != 'm' && rel[0] != 'n') || rel[1] != '/') return false;
     const char *k = rel + 2;
     const char *sl = strchr(k, '/');
     if (!sl || !key_ok(k, (size_t)(sl - k))) return false;

@@ -32,4 +32,7 @@ const char *weather_city(void);
 // Konfiguracja z panelu. city/lat/lon pomijane, gdy city == NULL.
 void weather_configure(bool enabled, const char *city, float lat, float lon, int interval_min);
 void weather_refresh_now(void);
+// beta459: na czas aktualizacji firmware - bez pobierania. Wlaczenie pauzy
+// czeka (do 25 s), az skonczy sie pobranie, ktore juz trwa.
+void weather_pause(bool on);
 int  weather_status_json(char *buf, int cap);

@@ -88,7 +88,8 @@ uint32_t history_day_start(uint32_t t);
 uint32_t history_next_day(uint32_t d0);
 int history_export_hours(const char *id, uint32_t from, uint32_t to,
                          bool with_pre, hist_bucket_t *out, int cap);
-int history_export_curve(const char *id, uint32_t d0, uint32_t d1, bool maxfile,
+// kind: 0 srednie, 1 maksima, 2 minima (beta459, tylko napiecia)
+int history_export_curve(const char *id, uint32_t d0, uint32_t d1, int kind,
                          hist_bucket_t *out, int cap);
 
 // Zwraca godzinowe zuzycie z konkretnego dnia (archiwum miesieczne na flash).
@@ -208,5 +209,6 @@ int history_debug_day(const char *key, uint32_t day_ts, char *buf, int cap);
 // out_max[i] jest najwyzszym odczytem kubelka out[i]. Wartosc mniejsza od
 // out[i].total oznacza "nie mam tych danych" (kubelek sprzed bety 370 albo pole
 // spoza listy, dla ktorej zbieramy maksima).
+// beta459: out_min[i] - najnizszy odczyt kubelka (tylko napiecia); NAN = brak.
 int history_curve_day(const char *key, uint32_t day_ts, hist_bucket_t *out,
-                      float *out_max, int cap);
+                      float *out_max, float *out_min, int cap);

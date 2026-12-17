@@ -55,13 +55,15 @@ int  hs_iter_next(hs_iter_t *it, hist_bucket_t *out, int max);
 void hs_iter_close(hs_iter_t *it);
 
 // ---- krzywa 5-min ----
-bool hs_crv_put(const char *safe, uint32_t bucket_ts, float v, bool maxfile);
+// kind: 0 srednie (c/), 1 maksima (m/), 2 minima (n/, beta459). Dawne
+// wywolania z false/true dalej znacza srednie/maksima.
+bool hs_crv_put(const char *safe, uint32_t bucket_ts, float v, int kind);
 // Wiele rekordow naraz (rosnaco) - jedno otwarcie pliku na tydzien. Rekordy
 // nie nowsze niz ostatni w pliku sa pomijane.
-bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, bool maxfile);
+bool hs_crv_put_many(const char *safe, const hist_bucket_t *recs, int n, int kind);
 int  hs_crv_read(const char *safe, uint32_t d0, uint32_t d1,
-                 hist_bucket_t *out, int cap, bool maxfile);
-bool hs_crv_any(const char *safe, uint32_t ts, bool maxfile);   // jest plik tygodnia ts?
+                 hist_bucket_t *out, int cap, int kind);
+bool hs_crv_any(const char *safe, uint32_t ts, int kind);   // jest plik tygodnia ts?
 
 // ---- import plikow z SPIFFS (pierscienie sprzed beta443) ----
 // Konwersja oddaje gotowe pliki nowego ukladu przez emit(rel, dane, dlugosc),
@@ -78,7 +80,7 @@ bool hs_conv_old_crv(const char *src_path, const char *safe, bool maxfile,
 bool hs_import_old_arc(const char *src_path, const char *safe, int *recs);
 bool hs_import_old_crv(const char *src_path, const char *safe, bool maxfile, int *recs);
 // Nazwa pliku nowego ukladu (wzgledem hs_root) bezpieczna do zapisu z kopii:
-// a|c|m/<klucz>/<cyfry>.bin, a/<klucz>/last.bin, h_<klucz>.bin, tracked.txt.
+// a|c|m|n/<klucz>/<cyfry>.bin, a/<klucz>/last.bin, h_<klucz>.bin, tracked.txt.
 bool hs_rel_ok(const char *rel);
 
 // Czytanie naglowka starego archiwum (do przycinania przy przenoszeniu).

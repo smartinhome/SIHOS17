@@ -38,6 +38,9 @@ static int      s_interval = 30;        // minuty
 static uint32_t s_ok_ts = 0;            // ostatnie udane pobranie (czas modulu)
 static char     s_err[48] = "";   // miesci "za malo RAM (wolne 123 KB, blok 45 KB)"
 static volatile bool s_busy = false;
+// beta459: aktualizacja firmware wstrzymuje pobieranie - drugie polaczenie TLS
+// obok pobierania obrazu potrafilo zabrac pamiec potrzebna na wznowienie.
+static volatile bool s_paused = false;
 static esp_timer_handle_t s_tm;
 
 // ---------------------------------------------------------------- NVS
@@ -222,6 +225,7 @@ static void fetch_task(void *arg) {
 static void timer_cb(void *arg) {
     (void)arg;
     if (s_busy) return;
+    if (s_paused) { schedule(WAIT_S); return; }   // beta459: trwa aktualizacja
     s_busy = true;
     if (xTaskCreate(fetch_task, "pogoda", 8192, NULL, 4, NULL) != pdPASS) {
         s_busy = false;
@@ -269,6 +273,17 @@ void weather_configure(bool enabled, const char *city, float lat, float lon, int
         if (s_en) schedule(2);
     }
     ESP_LOGI(TAG, "Ustawienia: %s, %s, co %d min", s_en ? "wlaczona" : "wylaczona", s_city, s_interval);
+}
+
+void weather_pause(bool on) {
+    s_paused = on;
+    if (on) {
+        // Trwajace pobranie konczy sie samo (timeout 10-20 s) - czekamy, az
+        // zwolni pamiec, zanim aktualizacja otworzy wlasne polaczenie.
+        for (int i = 0; i < 250 && s_busy; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    } else if (s_tm && s_en) {
+        schedule(FIRST_S);
+    }
 }
 
 void weather_refresh_now(void) {

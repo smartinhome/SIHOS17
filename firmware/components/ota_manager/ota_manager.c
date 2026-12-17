@@ -22,6 +22,7 @@
 #include "esp_timer.h"
 #include "nvs_config.h"
 #include "wifi_manager.h"
+#include "weather.h"
 #include <limits.h>
 #include <string.h>
 
@@ -63,6 +64,7 @@ static void ota_stop_services(void) {
     cc1101_stop();
     display_eink_pause();  // zwolnij SPI i RAM przed OTA
     esphome_api_stop();    // beta390: ok. 8 KB sterty na TLS do GitHuba
+    weather_pause(true);   // beta459: bez drugiego polaczenia TLS w trakcie pobierania
     s_svc_stopped = true;
 }
 
@@ -72,6 +74,7 @@ static void ota_resume_services(void) {
     cc1101_start_receive(wmbus_decoder_on_frame);
     display_eink_resume();
     esphome_api_start();
+    weather_pause(false);
 }
 
 // beta410: kanal GitHub nie instaluje obrazu zbudowanego wczesniej niz
@@ -110,13 +113,18 @@ static int64_t ota_build_stamp(const char *date, const char *time) {
 #define OTA_MAX_NOPROG   6     // kolejne proby bez zadnego postepu
 #define OTA_MAX_TRIES    30    // twardy limit polaczen na jedna aktualizacje
 #define OTA_MAX_STALL    2     // ile razy z rzedu read moze zwrocic timeout
+// beta459: ponizej tych progow nieudane wznowienie zglaszamy jako brak RAM,
+// a nie "slabe lacze" (te same progi co sprawdzanie wersji i pogoda).
+#define OTA_MEM_BLOCK    (24 * 1024)
+#define OTA_MEM_FREE     (48 * 1024)
 
 // Otworz URL (z przekierowaniami) od bajtu "from". Zwraca klienta po
 // odebraniu naglowkow ostatecznej odpowiedzi; *status = kod HTTP albo -1.
 static esp_http_client_handle_t ota_dl_open(const char *url, int64_t from,
-                                            int *status, int64_t *clen) {
+                                            int *status, int64_t *clen, esp_err_t *oerr) {
     *status = -1;
     *clen   = -1;
+    *oerr   = ESP_OK;
     esp_http_client_config_t cfg = {
         .url                         = url,
         .timeout_ms                  = 20000,
@@ -131,7 +139,7 @@ static esp_http_client_handle_t ota_dl_open(const char *url, int64_t from,
         .user_agent                  = "SIH-wMbus-Reader",
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    if (!c) return NULL;
+    if (!c) { *oerr = ESP_ERR_NO_MEM; return NULL; }
     if (from > 0) {
         char rng[32];
         snprintf(rng, sizeof(rng), "bytes=%lld-", (long long)from);
@@ -141,6 +149,7 @@ static esp_http_client_handle_t ota_dl_open(const char *url, int64_t from,
         esp_err_t e = esp_http_client_open(c, 0);
         if (e != ESP_OK) {
             ESP_LOGW(TAG, "OTA: polaczenie nieudane: %s", esp_err_to_name(e));
+            *oerr = e;
             break;
         }
         int64_t cl = esp_http_client_fetch_headers(c);
@@ -184,6 +193,8 @@ static dl_result_t ota_download(const char *url) {
     bool    ota_open = false, complete = false, fatal = false;
     int64_t total = -1, done = 0;     // done = bajty juz zapisane na flash
     int     noprog = 0, tries = 0, last_decile = -1;
+    bool    lowmem = false;               // beta459: ostatnia nieudana proba przy braku RAM
+    unsigned lm_free = 0, lm_blk = 0;     // KB, do komunikatu
     s_status.error[0] = 0;
 
     while (!complete && !fatal && tries < OTA_MAX_TRIES && noprog < OTA_MAX_NOPROG) {
@@ -196,9 +207,19 @@ static dl_result_t ota_download(const char *url) {
         }
         tries++;
         int64_t done_before = done;
-        int st; int64_t cl;
-        esp_http_client_handle_t c = ota_dl_open(url, done, &st, &cl);
-        if (!c) { noprog++; continue; }
+        int st; int64_t cl; esp_err_t oerr;
+        size_t h_free = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+        size_t h_blk  = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+        esp_http_client_handle_t c = ota_dl_open(url, done, &st, &cl, &oerr);
+        if (!c) {
+            noprog++;
+            lowmem = oerr == ESP_ERR_NO_MEM || h_blk < OTA_MEM_BLOCK || h_free < OTA_MEM_FREE;
+            lm_free = (unsigned)(h_free / 1024); lm_blk = (unsigned)(h_blk / 1024);
+            if (tries > 1)
+                ESP_LOGW(TAG, "OTA: wznowienie nieudane (%s), wolne %u B, blok %u B",
+                         esp_err_to_name(oerr), (unsigned)h_free, (unsigned)h_blk);
+            continue;
+        }
 
         if (st == 404) {
             // kanal oficjalny (latest/download) daje 404, gdy nie ma zadnego wydania bez bety
@@ -327,15 +348,28 @@ static dl_result_t ota_download(const char *url) {
             // i tak zaczyna od "done", czyli od zera
         }
         esp_http_client_cleanup(c);
-        if (done > done_before) noprog = 0;
-        else if (!complete) noprog++;
+        if (done > done_before) { noprog = 0; lowmem = false; }
+        else if (!complete) {
+            noprog++;
+            // blad HTTP (np. 403) ma wlasny komunikat - pamiec oceniamy tylko,
+            // gdy serwer odpowiedzial dobrze, a dane i tak nie poplynely
+            lowmem = (st == 200 || st == 206) && (h_blk < OTA_MEM_BLOCK || h_free < OTA_MEM_FREE);
+            lm_free = (unsigned)(h_free / 1024); lm_blk = (unsigned)(h_blk / 1024);
+        }
     }
     free(buf);
 
     if (!complete) {
         if (ota_open) esp_ota_abort(oh);
         if (!fatal && (noprog >= OTA_MAX_NOPROG || tries >= OTA_MAX_TRIES)) {
-            if (total > 0)
+            if (lowmem && total > 0)
+                snprintf(s_status.error, sizeof(s_status.error),
+                         "Przerwane przy %d%% - za malo RAM (wolne %u KB, blok %u KB)",
+                         s_status.progress_pct, lm_free, lm_blk);
+            else if (lowmem)
+                snprintf(s_status.error, sizeof(s_status.error),
+                         "Za malo RAM na polaczenie (wolne %u KB, blok %u KB)", lm_free, lm_blk);
+            else if (total > 0)
                 snprintf(s_status.error, sizeof(s_status.error), "Pobieranie przerwane przy %d%% - slabe lacze?",
                          s_status.progress_pct);
             else if (!s_status.error[0])
@@ -748,6 +782,8 @@ static void upd_schedule(int sec) {
 }
 
 static bool upd_fetch(void) {
+    // beta459: w trakcie aktualizacji nie otwieramy drugiego polaczenia TLS.
+    if (s_status.state == OTA_STATE_DOWNLOADING || s_status.state == OTA_STATE_WRITING) return false;
     // TLS do GitHuba potrzebuje spojnego bloku sterty. Gdy go nie ma, nie
     // probujemy - sprobujemy za 30 min, zamiast dusic modul w trakcie pracy.
     size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);

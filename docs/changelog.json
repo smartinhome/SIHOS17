@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta463",
+   "data": "2026-12-23",
+   "godz": "12:35",
+   "kat": "Nowość",
+   "opis": "Podział T1/T2 na wykresie, fioletowa kropka napięcia, poprawki błędów"
+  },
+  {
    "v": "v1.0.0-beta462",
    "data": "2026-12-18",
    "godz": "08:19",

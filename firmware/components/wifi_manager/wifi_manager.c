@@ -175,6 +175,13 @@ static void netcfg_trial_start(void) {
     s_trial_end_us = esp_timer_get_time() + (int64_t)NETCFG_TRIAL_S * 1000000LL;
 }
 
+// beta463: nazwa sieci moze miec pelne 32 bajty, bez zera na koncu (strlcpy
+// ucinal ostatni znak i modul nie laczyl sie z taka siecia).
+static void ssid_copy(uint8_t dst[32], const char *ssid) {
+    memset(dst, 0, 32);
+    memcpy(dst, ssid, strnlen(ssid, 32));
+}
+
 static uint32_t runtime_delay_ms(int n) {
     if (n <= 5)  return 2000;
     if (n <= 20) return 10000;
@@ -209,7 +216,7 @@ static void ap_retry_fire(void *arg) {
     s_ap_tick++;
     if (s_ap_clients > 0 && (s_ap_tick % 5) != 0) return;
     wifi_config_t sta_cfg = {0};
-    strlcpy((char *)sta_cfg.sta.ssid,     cfg->wifi_ssid, sizeof(sta_cfg.sta.ssid));
+    ssid_copy(sta_cfg.sta.ssid, cfg->wifi_ssid);
     strlcpy((char *)sta_cfg.sta.password, cfg->wifi_pass, sizeof(sta_cfg.sta.password));
     if (esp_wifi_set_config(WIFI_IF_STA, &sta_cfg) != ESP_OK) return;
     s_ap_try = true;
@@ -223,10 +230,21 @@ static void ap_retry_fire(void *arg) {
     ESP_LOGI(TAG, "Tryb AP: sprawdzam, czy siec \"%s\" wrocila", cfg->wifi_ssid);
 }
 
-static void restart_clean(const char *why) {
-    ESP_LOGW(TAG, "%s - zapis historii i restart", why);
+// beta463: zapis historii w osobnym zadaniu. Zadanie zdarzen systemowych ma
+// 2,3 KB stosu, za malo na zapis plikow - zamiast czystego restartu grozilo to
+// przepelnieniem stosu i utrata biezacej godziny.
+static void restart_task(void *arg) {
+    (void)arg;
     history_flush();   // nie trac biezacej godziny i krzywej 5-min
     esp_restart();
+}
+
+static void restart_clean(const char *why) {
+    static bool s_started = false;
+    if (s_started) return;
+    s_started = true;
+    ESP_LOGW(TAG, "%s - zapis historii i restart", why);
+    if (xTaskCreate(restart_task, "restart", 6144, NULL, 5, NULL) != pdPASS) esp_restart();
 }
 
 static void event_handler(void *arg, esp_event_base_t base,
@@ -399,7 +417,7 @@ void wifi_manager_init(void) {
     esp_netif_set_hostname(s_sta_netif, "sih-wmbus");
     netcfg_apply();           // beta394
     wifi_config_t sta_cfg = {0};
-    strlcpy((char *)sta_cfg.sta.ssid,     cfg->wifi_ssid, sizeof(sta_cfg.sta.ssid));
+    ssid_copy(sta_cfg.sta.ssid, cfg->wifi_ssid);
     strlcpy((char *)sta_cfg.sta.password, cfg->wifi_pass,  sizeof(sta_cfg.sta.password));
 
     s_sta_autoconnect = true;

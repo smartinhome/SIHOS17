@@ -348,6 +348,10 @@ static const glyph_t *font_find(const font_t *f, uint32_t cp) {
 static int utf8_next(const char *s, uint32_t *cp) {
     unsigned char c = (unsigned char)s[0];
     if (c < 0x80) { *cp = c; return 1; }
+    // beta463: litera ucieta na koncu nazwy - nie czytaj poza koniec tekstu
+    int need = (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+    for (int k = 1; k < need; k++)
+        if (((unsigned char)s[k] & 0xC0) != 0x80) { *cp = '?'; return k; }
     if ((c >> 5) == 0x6)  { *cp = ((c & 0x1F) << 6) | (s[1] & 0x3F); return 2; }
     if ((c >> 4) == 0xE)  { *cp = ((c & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F); return 3; }
     if ((c >> 3) == 0x1E) { *cp = ((c & 0x07) << 18) | ((s[1] & 0x3F) << 12) | ((s[2] & 0x3F) << 6) | (s[3] & 0x3F); return 4; }
@@ -688,6 +692,7 @@ static void draw_meter_page(const char *id, int page_no, int total_pages) {
     char pg[24];   // -Os: "%d/%d" z dwoma int moze miec do 23 znakow
     snprintf(pg, sizeof(pg), "%d/%d", page_no, total_pages);
     int pgw = fb_text_width(&F14, pg);
+    fb_fill_rect(LCD_W - pgw - 8, 0, pgw + 8, 16, 1);   // beta463: dluga nazwa nie wchodzi na numer strony
     fb_draw_text_inv(&F14, LCD_W - pgw - 4, 0, pg);
 
     if (nkeys == 0) {

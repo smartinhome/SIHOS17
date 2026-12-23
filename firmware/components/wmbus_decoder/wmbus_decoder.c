@@ -103,13 +103,30 @@ static void parse_meter_id(const uint8_t *data, char *out, size_t out_len) {
              data[7], data[6], data[5], data[4]);
 }
 
+static bool c1_is_own(const char *id);
+
 static meter_data_t *find_or_create(const char *id_hex) {
     for (int i = 0; i < s_meter_count; i++) {
         if (strcmp(s_meters[i].id_hex, id_hex) == 0)
             return &s_meters[i];
     }
-    if (s_meter_count >= MAX_ACTIVE_METERS) return NULL;
-    meter_data_t *m = &s_meters[s_meter_count++];
+    meter_data_t *m = NULL;
+    if (s_meter_count < MAX_ACTIVE_METERS) {
+        m = &s_meters[s_meter_count++];
+    } else {
+        // beta463: w bloku miejsca moga zajac same liczniki sasiadow. Wlasny
+        // licznik (przypiety albo z kluczem) dostaje wtedy miejsce obcego,
+        // ktory milczy najdluzej - inaczej nie pojawial sie w panelu.
+        if (!c1_is_own(id_hex)) return NULL;
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        for (int i = 0; i < s_meter_count; i++) {
+            if (c1_is_own(s_meters[i].id_hex)) continue;
+            if (!m || (uint32_t)(now_ms - s_meters[i].last_seen) > (uint32_t)(now_ms - m->last_seen))
+                m = &s_meters[i];
+        }
+        if (!m) return NULL;
+        free(m->fields);
+    }
     memset(m, 0, sizeof(meter_data_t));
     strlcpy(m->id_hex, id_hex, sizeof(m->id_hex));
     return m;

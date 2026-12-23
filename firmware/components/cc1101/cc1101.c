@@ -435,7 +435,9 @@ static void rx_task(void *arg) {
         // okolo raz na 10.
         int waited = 0;
         bool got_header = false, no_resp = false;
-        while (waited < 1000) {
+        // beta463: takze s_rx_stop - inaczej przed OTA zadanie bywalo usuwane sila
+        // po 2 s, czasem w polowie transmisji SPI.
+        while (waited < 1000 && !s_rx_stop) {
             uint8_t st = read_status(ST_RXBYTES);
             if (st == 0xFF) { no_resp = true; break; }
             if (st & 0x80) {                      // overflow

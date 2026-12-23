@@ -75,7 +75,7 @@ void nvs_config_init(void) {
         for (int i = 0; i < MAX_METERS && i < MAX_PINS; i++) {
             if (g_cfg.dashboard_ids[i][0])
                 snprintf(g_cfg.pins[i], sizeof(g_cfg.pins[0]), "%s", g_cfg.dashboard_ids[i]);
-            if (g_cfg.names[i].id_hex[0]) {
+            if (g_cfg.meter_names[i].id_hex[0]) {   // beta463: bylo names[] - stare nazwy przepadaly
                 snprintf(g_cfg.names[i].id_hex, sizeof(g_cfg.names[0].id_hex), "%s",
                          g_cfg.meter_names[i].id_hex);
                 snprintf(g_cfg.names[i].name, sizeof(g_cfg.names[0].name), "%s",
@@ -127,11 +127,16 @@ const sih_config_t *nvs_config_ptr(void) { return &g_cfg; }
 void nvs_config_save(const sih_config_t *cfg) {
     memcpy(&g_cfg, cfg, sizeof(sih_config_t));
     nvs_handle_t h;
-    ESP_ERROR_CHECK(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h));
-    ESP_ERROR_CHECK(nvs_set_blob(h, "config", cfg, sizeof(sih_config_t)));
-    ESP_ERROR_CHECK(nvs_commit(h));
-    nvs_close(h);
-    ESP_LOGI(TAG, "Konfiguracja zapisana");
+    // beta463: blad zapisu tylko do logu. ESP_ERROR_CHECK restartowal modul,
+    // a przy zapisie w trakcie startu dawalo to petle restartow.
+    esp_err_t e = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, "config", cfg, sizeof(sih_config_t));
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (e == ESP_OK) ESP_LOGI(TAG, "Konfiguracja zapisana");
+    else ESP_LOGE(TAG, "Zapis konfiguracji nieudany: %s", esp_err_to_name(e));
 }
 
 void nvs_config_reset(void) {

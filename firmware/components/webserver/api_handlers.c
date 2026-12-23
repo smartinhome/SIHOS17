@@ -73,6 +73,43 @@ static void resp_json(httpd_req_t *req, const char *json) {
     httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
 }
 
+// beta463: tekst wpisany przez uzytkownika (SSID, nazwa licznika, login MQTT)
+// do wnetrza napisu JSON. Bez tego jeden cudzyslow psul cala odpowiedz i panel
+// nie wczytywal danych. Zwraca dst, zeby dalo sie wstawic wprost do snprintf.
+static const char *json_esc(const char *src, char *dst, size_t cap) {
+    size_t n = 0;
+    for (; *src && n + 2 < cap; src++) {
+        if ((unsigned char)*src < 0x20) continue;
+        if (*src == '"' || *src == '\\') dst[n++] = '\\';
+        dst[n++] = *src;
+    }
+    dst[n] = 0;
+    return dst;
+}
+
+// beta463: nazwa licznika trafia do JSON, HTML, MQTT i na e-ink. Znaki, ktore
+// maja tam znaczenie, zamieniamy na podobne; litera ucieta w polowie na koncu
+// bufora (polskie znaki maja 2 bajty) znika w calosci.
+static void name_clean(char *s) {
+    char *w = s;
+    for (char *r = s; *r; r++) {
+        char c = *r;
+        if ((unsigned char)c < 0x20) continue;
+        if (c == '"') c = '\'';
+        else if (c == '\\') c = '/';
+        else if (c == '<') c = '(';
+        else if (c == '>') c = ')';
+        *w++ = c;
+    }
+    *w = 0;
+    size_t n = strlen(s), k = n;
+    while (k > 0 && ((unsigned char)s[k - 1] & 0xC0) == 0x80) k--;
+    if (k == 0) return;
+    unsigned char lead = (unsigned char)s[k - 1];
+    size_t need = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : (lead >> 3) == 0x1E ? 4 : 1;
+    if (n - (k - 1) < need) s[k - 1] = 0;
+}
+
 static void resp_ok(httpd_req_t *req) {
     resp_json(req, "{\"status\":\"ok\"}");
 }
@@ -155,7 +192,7 @@ static esp_err_t handle_history(httpd_req_t *req) {
 // GET /api/history/debug?id=KLUCZ&date=RRRR-MM-DD
 // Diagnostyka: co widzi kod w RAM i w archiwum dla wskazanej doby.
 static esp_err_t handle_history_debug(httpd_req_t *req) {
-    char query[192] = {0}, val[64] = {0}, id[32] = {0};
+    char query[192] = {0}, val[64] = {0}, id[40] = {0};
     struct tm tmd = {0};
     time_t now = time(NULL);
     localtime_r(&now, &tmd);
@@ -182,7 +219,7 @@ static esp_err_t handle_history_debug(httpd_req_t *req) {
 
 static esp_err_t handle_history_range(httpd_req_t *req) {
     char query[192] = {0}, val[64] = {0};
-    char id[32] = {0}; uint32_t from = 0, to = 0; char unit = 'd';
+    char id[40] = {0}; uint32_t from = 0, to = 0; char unit = 'd';
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
         if (httpd_query_key_value(query, "id", val, sizeof(val)) == ESP_OK)
             strlcpy(id, val, sizeof(id));
@@ -339,14 +376,14 @@ static esp_err_t handle_history_day(httpd_req_t *req) {
     // Krzywa dnia 1-min (pola chwilowe): do 1440 punktow (~40KB JSON) -
     // strumieniowanie chunked zamiast jednego wielkiego bufora.
     bool curve_tried = false;   // beta395: archiwum 5-min juz przeszukane
-    hist_bucket_t *pts = malloc(HIST_CURVE * sizeof(hist_bucket_t));
+    hist_bucket_t *pts = malloc(HIST_CURVE_DAY_MAX * sizeof(hist_bucket_t));
     // beta370: obwiednia maksimow. Brak RAM na te tablice nie jest bledem -
     // wykres narysuje sie wtedy bez tla, jak przed ta wersja.
-    float *pmax = pts ? malloc(HIST_CURVE * sizeof(float)) : NULL;
+    float *pmax = pts ? malloc(HIST_CURVE_DAY_MAX * sizeof(float)) : NULL;
     // beta459: obwiednia minimow (napiecia) - tak samo opcjonalna jak maksima.
-    float *pmin = pts ? malloc(HIST_CURVE * sizeof(float)) : NULL;
+    float *pmin = pts ? malloc(HIST_CURVE_DAY_MAX * sizeof(float)) : NULL;
     if (pts) {
-        int np = history_curve_day(id, day_ts, pts, pmax, pmin, HIST_CURVE);
+        int np = history_curve_day(id, day_ts, pts, pmax, pmin, HIST_CURVE_DAY_MAX);
         curve_tried = true;
         if (np > 0) {
             httpd_resp_set_type(req, "application/json");
@@ -613,7 +650,7 @@ static esp_err_t handle_status(httpd_req_t *req) {
     wifi_manager_get_ip(ip, sizeof(ip));
     wifi_state_t ws = wifi_manager_get_state();
     const char *wifi_str[] = {"disconnected","connecting","connected","ap_mode"};
-    sih_config_t scfg = nvs_config_get();
+    char ssid_e[2 * sizeof(((sih_config_t *)0)->wifi_ssid)];
     char buf[768];
     snprintf(buf, sizeof(buf),
         "{\"version\":\"%s\",\"uptime_ms\":%" PRId64 ","
@@ -626,7 +663,7 @@ static esp_err_t handle_status(httpd_req_t *req) {
         esp_timer_get_time() / 1000,
         wifi_str[ws],
         wifi_manager_get_rssi(),
-        scfg.wifi_ssid,
+        json_esc(nvs_config_ptr()->wifi_ssid, ssid_e, sizeof(ssid_e)),
         wifi_manager_get_channel(),
         wifi_manager_last_disc_reason(),
         ip,
@@ -687,11 +724,11 @@ static esp_err_t handle_meters(httpd_req_t *req) {
         const meter_data_t *m = &md;
         // Nie buduj calego licznika w jednym buforze: Amiplus ma do 24 pol
         // i poprawny JSON bez problemu przekracza 512 B.
-        char header[320];
+        char header[320], name_e[2 * sizeof(m->name)];
         snprintf(header, sizeof(header),
             "{\"id\":\"%s\",\"type\":\"%s\",\"name\":\"%s\","
             "\"rssi\":%d,\"last_seen\":%" PRIu32 ",\"last_seen_unix\":%" PRIu32 ",\"fields\":[",
-            m->id_hex, m->type, m->name, m->rssi, m->last_seen, m->last_seen_unix
+            m->id_hex, m->type, json_esc(m->name, name_e, sizeof(name_e)), m->rssi, m->last_seen, m->last_seen_unix
         );
         if (!first_meter) httpd_resp_sendstr_chunk(req, ",");
         first_meter = false;
@@ -1121,14 +1158,19 @@ static esp_err_t handle_eink(httpd_req_t *req) {
 //   pusta nazwa kasuje wpis (powrot do ID).
 static esp_err_t handle_meter_name(httpd_req_t *req) {
     if (req->method == HTTP_POST) {
-        char body[160];
-        read_body(req, body, sizeof(body));
+        char body[512];
+        int blen = read_body(req, body, sizeof(body));
         char id[12] = {0};
         char name[32] = {0};
-        char *p = strstr(body, "\"id\":\"");
-        if (p) { p += 6; int n = 0; while (*p && *p != '"' && n < 11) id[n++] = *p++; id[n] = 0; }
-        p = strstr(body, "\"name\":\"");
-        if (p) { p += 8; int n = 0; while (*p && *p != '"' && n < 31) name[n++] = *p++; name[n] = 0; }
+        // beta463: cJSON zamiast szukania cudzyslowow - nazwa z cudzyslowem
+        // urywala sie na znaku "\" i psula liste nazw w panelu.
+        cJSON *j = blen > 0 ? cJSON_Parse(body) : NULL;
+        const cJSON *ji = cJSON_GetObjectItemCaseSensitive(j, "id");
+        const cJSON *jn = cJSON_GetObjectItemCaseSensitive(j, "name");
+        if (cJSON_IsString(ji) && ji->valuestring) strlcpy(id, ji->valuestring, sizeof(id));
+        if (cJSON_IsString(jn) && jn->valuestring) strlcpy(name, jn->valuestring, sizeof(name));
+        cJSON_Delete(j);
+        name_clean(name);
         if (!valid_meter_id(id)) { resp_err(req, "zle id"); return ESP_OK; }
         nvs_config_set_meter_name(id, name);
         ESP_LOGI(TAG, "NAZWA: id='%s' name='%s'", id, name);
@@ -1136,18 +1178,23 @@ static esp_err_t handle_meter_name(httpd_req_t *req) {
         return ESP_OK;
     }
     // GET - zwroc mape ID -> nazwa (tylko wpisy z nazwa).
-    sih_config_t cfg = nvs_config_get();
-    char buf[MAX_PINS * 48 + 4];
-    int pos = snprintf(buf, sizeof(buf), "{");
+    const sih_config_t *cfg = nvs_config_ptr();
+    char *buf = s_resp_buf;
+    const int cap = (int)sizeof(s_resp_buf);
+    int pos = snprintf(buf, cap, "{");
     bool first = true;
     for (int i = 0; i < MAX_PINS; i++) {
-        if (cfg.names[i].id_hex[0] && cfg.names[i].name[0]) {
-            pos += snprintf(buf + pos, sizeof(buf) - pos, "%s\"%s\":\"%s\"",
-                            first ? "" : ",", cfg.names[i].id_hex, cfg.names[i].name);
+        if (cfg->names[i].id_hex[0] && cfg->names[i].name[0]) {
+            char ne[2 * sizeof(cfg->names[0].name)];
+            int w = snprintf(buf + pos, cap - pos, "%s\"%s\":\"%s\"",
+                             first ? "" : ",", cfg->names[i].id_hex,
+                             json_esc(cfg->names[i].name, ne, sizeof(ne)));
+            if (w < 0 || w >= cap - pos - 1) break;
+            pos += w;
             first = false;
         }
     }
-    snprintf(buf + pos, sizeof(buf) - pos, "}");
+    snprintf(buf + pos, cap - pos, "}");
     resp_json(req, buf);
     return ESP_OK;
 }
@@ -1284,6 +1331,7 @@ static esp_err_t handle_config_meter(httpd_req_t *req) {
     char type[16] = {0}; if (cJSON_IsString(jtype) && jtype->valuestring) strlcpy(type, jtype->valuestring, sizeof(type));
     char key[33]  = {0}; if (cJSON_IsString(jkey)  && jkey->valuestring)  strlcpy(key,  jkey->valuestring,  sizeof(key));
     char name[32] = {0}; if (cJSON_IsString(jname) && jname->valuestring) strlcpy(name, jname->valuestring, sizeof(name));
+    name_clean(name);
     bool do_del = (jdel != NULL);   // dowolna obecnosc pola "del" oznacza usun
     cJSON_Delete(root);
 
@@ -1326,23 +1374,31 @@ static esp_err_t handle_config_meter(httpd_req_t *req) {
 }
 
 static esp_err_t handle_config_get(httpd_req_t *req) {
-    sih_config_t cfg = nvs_config_get();
-    char buf[1024];
-    int n = snprintf(buf, sizeof(buf),
+    // beta463: 8 licznikow z kluczami AES i dlugimi nazwami nie miescilo sie
+    // w 1024 B - odpowiedz sie urywala, a zapis wychodzil poza bufor na stosie.
+    const sih_config_t *cfg = nvs_config_ptr();
+    char *buf = s_resp_buf;
+    const int cap = (int)sizeof(s_resp_buf);
+    char e1[2 * sizeof(cfg->wifi_ssid)], e2[2 * sizeof(cfg->meters[0].key)], e3[2 * sizeof(cfg->meters[0].name)];
+    int n = snprintf(buf, cap,
         "{\"wifi_ssid\":\"%s\",\"ap_ssid\":\"%s\","
         "\"freq_mhz\":%.3f,\"meters\":[",
-        cfg.wifi_ssid, cfg.ap_ssid, cfg.freq_mhz
+        json_esc(cfg->wifi_ssid, e1, sizeof(e1)), cfg->ap_ssid, cfg->freq_mhz
     );
-    for (int i = 0; i < cfg.meter_count; i++) {
-        n += snprintf(buf + n, sizeof(buf) - n,
+    for (int i = 0; i < cfg->meter_count && i < MAX_METERS; i++) {
+        const meter_config_t *m = &cfg->meters[i];
+        char e4[2 * sizeof(m->id_hex)], e5[2 * sizeof(m->type)];
+        int w = snprintf(buf + n, cap - n,
             "%s{\"id\":\"%s\",\"type\":\"%s\",\"name\":\"%s\",\"key\":\"%s\",\"enabled\":%s}",
             i > 0 ? "," : "",
-            cfg.meters[i].id_hex, cfg.meters[i].type,
-            cfg.meters[i].name, cfg.meters[i].key,
-            cfg.meters[i].enabled ? "true" : "false"
+            json_esc(m->id_hex, e4, sizeof(e4)), json_esc(m->type, e5, sizeof(e5)),
+            json_esc(m->name, e3, sizeof(e3)), json_esc(m->key, e2, sizeof(e2)),
+            m->enabled ? "true" : "false"
         );
+        if (w < 0 || w >= cap - n - 2) break;
+        n += w;
     }
-    snprintf(buf + n, sizeof(buf) - n, "]}");
+    snprintf(buf + n, cap - n, "]}");
     resp_json(req, buf);
     return ESP_OK;
 }
@@ -1436,11 +1492,16 @@ static esp_err_t handle_ota_upload(httpd_req_t *req) {
     history_flush();
 
     size_t got = 0;
+    int stall = 0;
     bool ok = true;
     while (got < len) {
         int want = (len - got > (size_t)CH) ? CH : (int)(len - got);
         int r = httpd_req_recv(req, buf, want);
+        // beta463: chwilowy zastoj WiFi (timeout 5 s) nie przerywa wgrywania.
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++stall <= 6) continue;
         if (r <= 0) { ok = false; break; }
+        stall = 0;
+        sih_wd_http_enter(req->uri);   // kazda porcja to postep dla straznika WWW
         if (esp_ota_write(h, buf, r) != ESP_OK) { ok = false; break; }
         got += r;
     }
@@ -1562,44 +1623,53 @@ static esp_err_t handle_mqtt_cfg(httpd_req_t *req) {
         mqtt_pub_stats(&sent, &failed);
         uint32_t sent_d = 0, failed_d = 0;
         mqtt_pub_stats_day(&sent_d, &failed_d);
-        char buf[600];
+        char buf[700];
+        char he[2 * sizeof(cfg.mqtt_host)], ue[2 * sizeof(cfg.mqtt_user)], pe[2 * sizeof(cfg.mqtt_prefix)];
         // Hasla NIE zwracamy - panel pokazuje tylko, czy jest ustawione.
         snprintf(buf, sizeof(buf),
             "{\"enabled\":%s,\"host\":\"%s\",\"port\":%u,\"user\":\"%s\","
             "\"has_pass\":%s,\"prefix\":\"%s\",\"ha\":%s,"
             "\"connected\":%s,\"sent\":%" PRIu32 ",\"failed\":%" PRIu32 ","
             "\"sent_today\":%" PRIu32 ",\"failed_today\":%" PRIu32 "}",
-            cfg.mqtt_enabled ? "true" : "false", cfg.mqtt_host,
-            (unsigned)cfg.mqtt_port, cfg.mqtt_user,
-            cfg.mqtt_pass[0] ? "true" : "false", cfg.mqtt_prefix,
+            cfg.mqtt_enabled ? "true" : "false", json_esc(cfg.mqtt_host, he, sizeof(he)),
+            (unsigned)cfg.mqtt_port, json_esc(cfg.mqtt_user, ue, sizeof(ue)),
+            cfg.mqtt_pass[0] ? "true" : "false", json_esc(cfg.mqtt_prefix, pe, sizeof(pe)),
             cfg.mqtt_ha_discovery ? "true" : "false",
             mqtt_pub_connected() ? "true" : "false", sent, failed,
             sent_d, failed_d);
         resp_json(req, buf);
         return ESP_OK;
     }
-    char body[400];
-    int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0) { resp_err(req, "brak danych"); return ESP_OK; }
-    body[len] = 0;
-
-    cfg.mqtt_enabled      = (strstr(body, "\"enabled\":true") != NULL);
-    cfg.mqtt_ha_discovery = (strstr(body, "\"ha\":true") != NULL);
-    const char *p2;
-    if ((p2 = strstr(body, "\"host\":\"")))
-        sscanf(p2, "\"host\":\"%63[^\"]\"", cfg.mqtt_host);
-    if ((p2 = strstr(body, "\"user\":\"")))
-        sscanf(p2, "\"user\":\"%31[^\"]\"", cfg.mqtt_user);
-    if ((p2 = strstr(body, "\"prefix\":\"")))
-        sscanf(p2, "\"prefix\":\"%23[^\"]\"", cfg.mqtt_prefix);
-    // Puste haslo = zostaw dotychczasowe (panel go nie zna i wysyla pusty ciag).
-    if ((p2 = strstr(body, "\"pass\":\""))) {
-        char pass[64] = {0};
-        sscanf(p2, "\"pass\":\"%63[^\"]\"", pass);
-        if (pass[0]) snprintf(cfg.mqtt_pass, sizeof(cfg.mqtt_pass), "%s", pass);
+    // beta463: cJSON zamiast sscanf. Haslo ze znakiem " albo \\ zapisywalo sie
+    // z ukosnikami z JSON-a i broker je odrzucal, a wyczyszczony login zostawal.
+    char body[768];
+    int len = read_body(req, body, sizeof(body));
+    cJSON *js = len > 0 ? cJSON_Parse(body) : NULL;
+    if (!js) { resp_err(req, "brak danych"); return ESP_OK; }
+    const cJSON *v;
+    cfg.mqtt_enabled      = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(js, "enabled"));
+    cfg.mqtt_ha_discovery = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(js, "ha"));
+    v = cJSON_GetObjectItemCaseSensitive(js, "host");
+    if (cJSON_IsString(v) && v->valuestring[0]) strlcpy(cfg.mqtt_host, v->valuestring, sizeof(cfg.mqtt_host));
+    v = cJSON_GetObjectItemCaseSensitive(js, "prefix");
+    if (cJSON_IsString(v) && v->valuestring[0]) {
+        strlcpy(cfg.mqtt_prefix, v->valuestring, sizeof(cfg.mqtt_prefix));
+        // znaki niedozwolone w temacie MQTT albo psujace JSON ogloszen HA
+        for (char *c = cfg.mqtt_prefix; *c; c++)
+            if (*c == '"' || *c == '\\' || *c == '#' || *c == '+' || (unsigned char)*c < 0x20) *c = '_';
     }
-    const char *pp = strstr(body, "\"port\":");
-    if (pp) { int v = atoi(pp + 7); if (v > 0 && v < 65536) cfg.mqtt_port = (uint16_t)v; }
+    // Puste haslo = zostaw dotychczasowe (panel go nie zna i wysyla pusty ciag).
+    v = cJSON_GetObjectItemCaseSensitive(js, "pass");
+    if (cJSON_IsString(v) && v->valuestring[0]) strlcpy(cfg.mqtt_pass, v->valuestring, sizeof(cfg.mqtt_pass));
+    // Pusty login = broker bez logowania, wtedy haslo tez jest zbedne.
+    v = cJSON_GetObjectItemCaseSensitive(js, "user");
+    if (cJSON_IsString(v)) {
+        strlcpy(cfg.mqtt_user, v->valuestring, sizeof(cfg.mqtt_user));
+        if (!cfg.mqtt_user[0]) cfg.mqtt_pass[0] = 0;
+    }
+    v = cJSON_GetObjectItemCaseSensitive(js, "port");
+    if (cJSON_IsNumber(v) && v->valueint > 0 && v->valueint < 65536) cfg.mqtt_port = (uint16_t)v->valueint;
+    cJSON_Delete(js);
     if (!cfg.mqtt_port) cfg.mqtt_port = 1883;
     if (!cfg.mqtt_prefix[0]) snprintf(cfg.mqtt_prefix, sizeof(cfg.mqtt_prefix), "sihos17");
 
@@ -1626,9 +1696,7 @@ static esp_err_t handle_mqtt_test(httpd_req_t *req) {
 static esp_err_t handle_esphome(httpd_req_t *req) {
     if (req->method == HTTP_POST) {
         char body[64];
-        int len = httpd_req_recv(req, body, sizeof(body) - 1);
-        if (len <= 0) { resp_err(req, "brak danych"); return ESP_OK; }
-        body[len] = 0;
+        if (read_body(req, body, sizeof(body)) <= 0) { resp_err(req, "brak danych"); return ESP_OK; }
         bool on = (strstr(body, "\"enabled\":true") != NULL);
         esphome_api_set_enabled(on);
         esphome_api_stop();
@@ -1647,9 +1715,7 @@ static esp_err_t handle_esphome(httpd_req_t *req) {
 static esp_err_t handle_netcfg(httpd_req_t *req) {
     if (req->method == HTTP_POST) {
         char body[256];
-        int len = httpd_req_recv(req, body, sizeof(body) - 1);
-        if (len <= 0) { resp_err(req, "brak danych"); return ESP_OK; }
-        body[len] = 0;
+        if (read_body(req, body, sizeof(body)) <= 0) { resp_err(req, "brak danych"); return ESP_OK; }
         if (strstr(body, "\"confirm\":true")) {
             wifi_manager_netcfg_confirm();
         } else {
@@ -1714,10 +1780,18 @@ static esp_err_t handle_dash_usage(httpd_req_t *req) {
 }
 
 // beta443: jeden plik historii do strumienia kopii.
-typedef struct { httpd_req_t *req; char *ch; int cap; long sent; } bk_ctx_t;
+typedef struct { httpd_req_t *req; char *ch; int cap; long sent; esp_err_t err; } bk_ctx_t;
+
+// beta463: po zerwaniu polaczenia nie ma do kogo wysylac. Wczesniej petla szla
+// dalej przez cala historie i trzymala serwer WWW oraz zapis historii.
+static void bk_send(bk_ctx_t *c, const void *d, int n) {
+    if (c->err == ESP_OK) c->err = httpd_resp_send_chunk(c->req, (const char *)d, n);
+    if (c->err == ESP_OK) c->sent += n;
+}
 
 static void bk_send_file(void *vctx, const char *rel, const char *path) {
     bk_ctx_t *c = (bk_ctx_t *)vctx;
+    if (c->err != ESP_OK) return;
     FILE *f = fopen(path, "rb");
     if (!f) return;
     fseek(f, 0, SEEK_END);
@@ -1731,25 +1805,24 @@ static void bk_send_file(void *vctx, const char *rel, const char *path) {
     buf_append(c->ch, &pos, c->cap, &nlen, 1);
     buf_append(c->ch, &pos, c->cap, rel, nlen);
     buf_append(c->ch, &pos, c->cap, &dlen, 4);
-    httpd_resp_send_chunk(c->req, c->ch, pos); c->sent += pos;
+    bk_send(c, c->ch, pos);
     long left = fsz;
-    while (left > 0) {
+    while (left > 0 && c->err == ESP_OK) {
         int want = (left > c->cap) ? c->cap : (int)left;
         int rd = fread(c->ch, 1, want, f);
         if (rd <= 0) break;
-        httpd_resp_send_chunk(c->req, c->ch, rd);
-        c->sent += rd;
+        bk_send(c, c->ch, rd);
         left -= rd;
     }
     // Plik krotszy niz zapowiedziany rozmiar rozjechalby caly format kopii -
     // dopelniamy zerami (przy odtwarzaniu plik i tak zostanie sprawdzony).
-    if (left > 0) {
+    if (left > 0 && c->err == ESP_OK) {
         ESP_LOGW(TAG, "Kopia: %s odczytany czesciowo (brakuje %ld B)", rel, left);
         memset(c->ch, 0, c->cap);
-        while (left > 0) {
+        while (left > 0 && c->err == ESP_OK) {
             int z = (left > c->cap) ? c->cap : (int)left;
-            httpd_resp_send_chunk(c->req, c->ch, z);
-            c->sent += z; left -= z;
+            bk_send(c, c->ch, z);
+            left -= z;
         }
     }
     fclose(f);
@@ -1770,7 +1843,7 @@ static esp_err_t handle_backup_get(httpd_req_t *req) {
                        "attachment; filename=\"sih-backup.sihbak\"");
 
     int pos = 0;
-    long sent = 0;
+    bk_ctx_t bc = { .req = req, .ch = ch, .cap = CH, .sent = 0, .err = ESP_OK };
     buf_append(ch, &pos, CH, BACKUP_MAGIC, 4);
     uint8_t ver = BACKUP_VER;
     buf_append(ch, &pos, CH, &ver, 1);
@@ -1781,8 +1854,8 @@ static esp_err_t handle_backup_get(httpd_req_t *req) {
     buf_append(ch, &pos, CH, &mc, 1);
     uint32_t mlen = (uint32_t)mc * sizeof(meter_config_t);
     buf_append(ch, &pos, CH, &mlen, 4);
-    httpd_resp_send_chunk(req, ch, pos); sent += pos;
-    if (mlen) { httpd_resp_send_chunk(req, (const char *)cfg->meters, mlen); sent += mlen; }
+    bk_send(&bc, ch, pos);
+    if (mlen) bk_send(&bc, cfg->meters, (int)mlen);
 
     // przypiecia do dashboardu i wlasne nazwy licznikow
     uint8_t np = 0, nn = 0;
@@ -1790,30 +1863,30 @@ static esp_err_t handle_backup_get(httpd_req_t *req) {
         if (cfg->pins[i][0]) np++;
         if (cfg->names[i].id_hex[0] && cfg->names[i].name[0]) nn++;
     }
-    httpd_resp_send_chunk(req, (const char *)&np, 1); sent += 1;
+    bk_send(&bc, &np, 1);
     for (int i = 0; i < MAX_PINS; i++)
-        if (cfg->pins[i][0]) { httpd_resp_send_chunk(req, cfg->pins[i], 12); sent += 12; }
-    httpd_resp_send_chunk(req, (const char *)&nn, 1); sent += 1;
+        if (cfg->pins[i][0]) bk_send(&bc, cfg->pins[i], 12);
+    bk_send(&bc, &nn, 1);
     for (int i = 0; i < MAX_PINS; i++)
-        if (cfg->names[i].id_hex[0] && cfg->names[i].name[0]) {
-            httpd_resp_send_chunk(req, (const char *)&cfg->names[i], sizeof(cfg->names[0]));
-            sent += (long)sizeof(cfg->names[0]);
-        }
+        if (cfg->names[i].id_hex[0] && cfg->names[i].name[0])
+            bk_send(&bc, &cfg->names[i], (int)sizeof(cfg->names[0]));
 
     // pliki historii: najpierw stan (h_), lista sledzonych i archiwum godzinowe,
     // krzywe 5-min na koncu - gdyby pobieranie sie urwalo, kopia ma przynajmniej
     // to, co potrzebne do slupkow godzinowych. beta443: uklad katalogow LittleFS.
     history_fs_hold();
-    bk_ctx_t bc = { .req = req, .ch = ch, .cap = CH, .sent = sent };
     history_export_each(0, bk_send_file, &bc);
     history_export_each(1, bk_send_file, &bc);
-    sent = bc.sent;
     history_fs_release();
     uint8_t endmark = 0;
-    httpd_resp_send_chunk(req, (const char *)&endmark, 1); sent += 1;
-    httpd_resp_send_chunk(req, NULL, 0);   // zamknij strumien
-    ESP_LOGI(TAG, "Backup wyeksportowany: %ld B (cala historia)", sent);
+    bk_send(&bc, &endmark, 1);
     free(ch);
+    if (bc.err != ESP_OK) {
+        ESP_LOGW(TAG, "Kopia przerwana po %ld B - przegladarka sie rozlaczyla", bc.sent);
+        return ESP_FAIL;   // serwer zamknie polaczenie, pobieranie nie uda sie jawnie
+    }
+    httpd_resp_send_chunk(req, NULL, 0);   // zamknij strumien
+    ESP_LOGI(TAG, "Backup wyeksportowany: %ld B (cala historia)", bc.sent);
     return ESP_OK;
 }
 
@@ -1897,6 +1970,7 @@ static esp_err_t handle_backup_post(httpd_req_t *req) {
                          ring, CH, &rlen, &rpos)) goto bad;
             cfg.names[i].id_hex[sizeof(cfg.names[0].id_hex) - 1] = 0;
             cfg.names[i].name[sizeof(cfg.names[0].name) - 1] = 0;
+            name_clean(cfg.names[i].name);   // beta463: nazwy uszkodzone w starszych wersjach
         }
         cfg.pins_migrated = true;
     }
@@ -2035,10 +2109,12 @@ static esp_err_t handle_weather(httpd_req_t *req) {
 }
 
 static esp_err_t handle_logs(httpd_req_t *req) {
-    // Bufor alokowany dynamicznie tylko na czas zadania (zamiast 16KB na stale w RAM).
-    char *logbuf = malloc(16384);
+    // Bufor alokowany dynamicznie tylko na czas zadania. beta463: 8 KB, tyle co
+    // caly bufor logow - 16 KB w jednym kawalku czesto juz nie bylo.
+    const size_t LCAP = 8192 + 1;
+    char *logbuf = malloc(LCAP);
     if (!logbuf) { httpd_resp_send_500(req); return ESP_OK; }
-    size_t n = log_buffer_dump(logbuf, 16384);
+    size_t n = log_buffer_dump(logbuf, LCAP);
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_send(req, logbuf, n);

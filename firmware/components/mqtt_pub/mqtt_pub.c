@@ -51,7 +51,7 @@ static int           s_ha_count = 0;
 
 static esp_mqtt_client_handle_t s_client = NULL;
 static QueueHandle_t s_queue = NULL;
-static TaskHandle_t  s_task  = NULL;
+static TaskHandle_t volatile s_task = NULL;
 static volatile bool s_connected = false;
 static volatile bool s_running   = false;
 static uint32_t      s_sent = 0, s_failed = 0;
@@ -146,10 +146,12 @@ static void ha_announce_one(const ha_item_t *h) {
     const char *nice = nvs_config_meter_name(h->id_hex);
     char devname[40];
     snprintf(devname, sizeof(devname), "%s", (nice && nice[0]) ? nice : h->id_hex);
+    for (char *q = devname; *q; q++)      // nazwa nie moze zepsuc JSON-a ogloszenia
+        if (*q == '"' || *q == '\\' || (unsigned char)*q < 0x20) *q = ' ';
 
     // Budowane recznie zamiast cJSON - komunikat jest krotki i staly,
     // a unikamy alokacji na goracej sciezce.
-    char cfg[512];
+    char cfg[640];      // beta463: dlugi prefiks i nazwa nie miescily sie w 512 B
     int n = snprintf(cfg, sizeof(cfg),
         "{\"name\":\"%s %s\","
         "\"uniq_id\":\"%s_%s_%s\","
@@ -352,6 +354,7 @@ static void mqtt_task(void *arg) {
         if (r < 0) { s_failed++; s_failed_day++; }
         else       { s_sent++;   s_sent_day++;   }
     }
+    s_task = NULL;       // beta463: mqtt_pub_stop() czeka na to, zanim usunie klienta
     vTaskDelete(NULL);
 }
 
@@ -392,8 +395,8 @@ void mqtt_pub_start(void) {
     esp_mqtt_client_start(s_client);
 
     s_running = true;
-    if (!s_task)
-        xTaskCreate(mqtt_task, "mqtt_pub", 4096, NULL, 4, &s_task);
+    if (!s_task && xTaskCreate(mqtt_task, "mqtt_pub", 4096, NULL, 4, (TaskHandle_t *)&s_task) != pdPASS)
+        ESP_LOGE(TAG, "Brak pamieci na zadanie publikacji");
     ESP_LOGI(TAG, "Klient uruchomiony: %s (prefiks %s)", uri, pref);
 }
 
@@ -403,12 +406,17 @@ void mqtt_pub_stop(void) {
         mt_set(MT_FAIL, "Klient MQTT został zatrzymany w trakcie testu.");
     s_running = false;
     s_connected = false;
-    if (s_client) {
-        esp_mqtt_client_stop(s_client);
-        esp_mqtt_client_destroy(s_client);
-        s_client = NULL;
+    // beta463: najpierw konczy sie zadanie publikujace, dopiero potem znika
+    // klient. Wczesniej po zapisie ustawien stare zadanie bywalo wciaz zywe:
+    // dzialaly dwa naraz albo publikowalo przez usunietego klienta.
+    for (int i = 0; i < 300 && s_task; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    esp_mqtt_client_handle_t cl = s_client;
+    s_client = NULL;
+    if (cl) {
+        esp_mqtt_client_stop(cl);
+        esp_mqtt_client_destroy(cl);
     }
-    s_task = NULL;
+    s_connected = false;
     ESP_LOGI(TAG, "Klient zatrzymany");
 }
 

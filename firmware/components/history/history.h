@@ -27,6 +27,7 @@
 // Wartosc w kazdym kubelku = SREDNIA z ramek w tym oknie (jak HA state_class=measurement),
 // nie last-write-wins jak wczesniej - dokladniejsza reprezentacja szumu (np. wahania napiecia).
 #define HIST_CURVE 288
+#define HIST_CURVE_DAY_MAX 300        // beta463: doba zmiany czasu na zimowy ma 25 h
 #define HIST_CURVE_INTERVAL_SEC 300   // dlugosc jednego kubelka (5 min)
 
 // FAZA 9b: ARCHIWUM krzywej 5-min na flashu (pliki hc_*.bin, ring buffer).

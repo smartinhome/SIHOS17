@@ -687,6 +687,15 @@ static bool gh_tag_ok(const char *t) {
     return strstr(t, "beta") != NULL;   // kanaly sie nie mieszaja
 }
 
+// beta463: bez tego brak RAM na stos zadania konczyl sie cisza - przycisk
+// "Aktualizuj" nic nie robil i nic nie pokazywal.
+static void ota_no_task_mem(void) {
+    snprintf(s_status.error, sizeof(s_status.error), "Za malo RAM (blok %u KB) - uruchom modul ponownie",
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024));
+    s_status.state = OTA_STATE_FAILED;
+    ESP_LOGE(TAG, "OTA: %s", s_status.error);
+}
+
 void ota_start_from_github(bool beta_channel, const char *tag) {
     if (s_status.state == OTA_STATE_DOWNLOADING ||
         s_status.state == OTA_STATE_WRITING) {
@@ -704,7 +713,10 @@ void ota_start_from_github(bool beta_channel, const char *tag) {
     // beta380: 16 KB jak ota_url - to ta sama sciezka (pobieranie z bundlem
     // CA), tylko poprzedzona krotkim zapytaniem do API. 24 KB to bylo 8 KB
     // zamrozone dokladnie wtedy, gdy pamieci jest najmniej.
-    xTaskCreate(ota_github_task, "ota_github", 16384, NULL, 6, NULL);
+    s_status.state        = OTA_STATE_DOWNLOADING;   // drugi klik nie uruchomi drugiego zadania
+    s_status.progress_pct = 0;
+    if (xTaskCreate(ota_github_task, "ota_github", 16384, NULL, 6, NULL) != pdPASS)
+        ota_no_task_mem();
 }
 
 // ── beta411: sprawdzanie nowej wersji oficjalnej ──
@@ -925,10 +937,14 @@ void ota_start_from_url(const char *url) {
         return;
     }
     char *url_copy = strdup(url);
-    s_status.state = OTA_STATE_IDLE;
+    s_status.state = OTA_STATE_DOWNLOADING;
+    s_status.progress_pct = 0;
     s_status.error[0] = 0;
     s_no_downgrade = false;   // wlasny URL: uzytkownik wie, co wgrywa
-    xTaskCreate(ota_url_task, "ota_url", 16384, url_copy, 5, NULL);
+    if (!url_copy || xTaskCreate(ota_url_task, "ota_url", 16384, url_copy, 5, NULL) != pdPASS) {
+        free(url_copy);
+        ota_no_task_mem();
+    }
 }
 
 

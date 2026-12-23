@@ -900,10 +900,18 @@ static void tracked_save(void) {
     // gwarantuje ze zawsze widzimy albo stara pelna liste, albo nowa pelna.
     FILE *f = fopen(TRACKED_TMP, "wb");
     if (!f) return;
+    // beta463: przy pelnej pamieci plik bywa uciety - wtedy zostaje stara lista.
+    bool ok = true;
     for (int i = 0; i < s_tracked_count; i++)
-        fprintf(f, "%s\n", s_tracked[i]);
+        if (fprintf(f, "%s\n", s_tracked[i]) < 0) ok = false;
+    if (fflush(f) != 0 || ferror(f)) ok = false;
     flush_to_flash(f);
-    fclose(f);
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        ESP_LOGW(TAG, "Lista sledzonych: zapis nieudany (errno=%d) - zostaje poprzednia", errno);
+        unlink(TRACKED_TMP);
+        return;
+    }
     if (rename(TRACKED_TMP, TRACKED_PATH) != 0) {
         ESP_LOGW(TAG, "tracked atomic rename nieudany (errno=%d)", errno);
         unlink(TRACKED_TMP);
@@ -1909,9 +1917,9 @@ static int day_json(const char *id_hex, uint32_t day_ts, char *buf, int buf_cap,
     // beta460: krzywa 5-min doby (takze dzisiejszej) z archiwum + otwarty
     // kubelek z RAM. Bufory tylko na czas budowania odpowiedzi.
     if (m && !cumulative && try_curve_arc) {
-        hist_bucket_t *cs = malloc(HIST_CURVE * sizeof(hist_bucket_t));
-        float *cmx = cs ? malloc(HIST_CURVE * sizeof(float)) : NULL;
-        int cn = cs ? curve_day_fill(m, id_hex, d0, d1, cs, cmx, NULL, HIST_CURVE) : 0;
+        hist_bucket_t *cs = malloc(HIST_CURVE_DAY_MAX * sizeof(hist_bucket_t));
+        float *cmx = cs ? malloc(HIST_CURVE_DAY_MAX * sizeof(float)) : NULL;
+        int cn = cs ? curve_day_fill(m, id_hex, d0, d1, cs, cmx, NULL, HIST_CURVE_DAY_MAX) : 0;
         if (cn > 0) {
             int n2 = snprintf(buf, buf_cap,
                               "{\"id\":\"%s\",\"kind\":%d,\"cumulative\":0,\"curve\":1,\"points\":[",

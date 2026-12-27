@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta466",
+   "data": "2026-12-27",
+   "godz": "21:30",
+   "kat": "Nowość",
+   "opis": "Osobne hasło AP, bezpieczniejsza aktualizacja i przywracanie kopii"
+  },
+  {
    "v": "v1.0.0-beta465",
    "data": "2026-12-27",
    "godz": "20:52",

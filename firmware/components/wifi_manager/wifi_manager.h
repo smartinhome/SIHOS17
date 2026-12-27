@@ -14,6 +14,18 @@ wifi_state_t wifi_manager_get_state(void);
 
 // Ilu klientow jest podlaczonych do naszego AP (0 = nikt).
 int wifi_manager_ap_clients(void);
+
+// beta466: haslo sieci modulu (tryb AP). Kazdy modul z wyswietlaczem losuje
+// wlasne i pokazuje je na ekranie; bez wyswietlacza zostaje fabryczne, bo nie
+// byloby go gdzie odczytac. Wlasne haslo z panelu dziala w obu przypadkach.
+#define AP_PASS_MIN 8
+#define AP_PASS_MAX 30          // tyle miesci sie w jednej linii e-inka
+void         wifi_manager_ap_display(bool present);          // po wykryciu wyswietlacza
+void         wifi_manager_ap_info(char *ssid, size_t sl, char *pass, size_t pl);
+// Puste = wroc do hasla losowanego. NULL albo komunikat bledu.
+const char  *wifi_manager_ap_pass_set(const char *pass);
+void         wifi_manager_ap_pass_apply(void);               // ustaw w dzialajacym AP
+void         wifi_manager_ap_pass_reset(void);               // BOOT 10 s: usun wlasne
 int          wifi_manager_get_rssi(void);
 // Kanal AP, z ktorym jestesmy polaczeni (0 = brak polaczenia).
 // Z niego panel wyprowadza pasmo: 1-14 to 2,4 GHz, 32 i wyzej to 5 GHz.

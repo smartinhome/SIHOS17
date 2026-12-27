@@ -19,7 +19,7 @@ idf.py -p /dev/ttyUSB0 flash monitor
 
 Po uruchomieniu urządzenie tworzy sieć AP:
 - **SSID:** `SIH-wMbus`
-- **Hasło:** `smartinhome`
+- **Hasło:** losowe dla każdego modułu, widoczne na wyświetlaczu e-ink (bez wyświetlacza: `smartinhome`, do zmiany w System → Sieć i integracje)
 - **Web UI:** http://192.168.4.1
 
 Skonfiguruj WiFi w Web UI → Konfiguracja → Sieć WiFi.
@@ -58,7 +58,7 @@ Każdy push taga `vX.Y.Z` uruchamia GitHub Actions który:
 
 URL do OTA:
 ```
-https://github.com/TWOJ_NICK/sih-wmbus-reader/releases/latest/download/firmware.bin
+https://github.com/smartinhome/SIHOS17/releases/latest/download/sih-wmbus-reader.bin
 ```
 
 ## Dekoder wMbus

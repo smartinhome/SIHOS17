@@ -39,6 +39,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <dirent.h>
+#include "cfg_mirror.h"
+#include <ctype.h>
 #include <math.h>     // beta446: fabs (pogoda)
 
 static const char *TAG = "API";
@@ -69,7 +71,6 @@ static uint32_t app_image_size(const esp_partition_t *part)
 
 static void resp_json(httpd_req_t *req, const char *json) {
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
 }
 
@@ -127,6 +128,10 @@ static void resp_err(httpd_req_t *req, const char *msg) {
 // zapisywala fragmentarycznie odebrany JSON jako "poprawny" (klucze AES, wifi
 // pass, mqtt pass moglo trafic w NVS urwane w polowie).
 // Odrzucamy tez zadania z content_len >= max (potrzeba miejsca na terminator).
+// beta466: laczny czas odbioru ograniczony (BODY_MAX_US) - serwer obsluguje jedno
+// zapytanie naraz i nadawca slacy bajt co kilka sekund blokowal caly panel.
+#define BODY_MAX_US   (15 * 1000000LL)      // male zapytania (ustawienia)
+#define UPLOAD_MAX_US (900 * 1000000LL)     // plik firmware albo kopia
 static int read_body(httpd_req_t *req, char *buf, size_t max) {
     if (!buf || max < 1) return -1;
     // Terminator na buf[0] ustawiamy PRZED czymkolwiek innym. Starsze handlery
@@ -139,7 +144,9 @@ static int read_body(httpd_req_t *req, char *buf, size_t max) {
     // limit max i tak nas chroni. Dla zadeklarowanego content_len sprawdzamy.
     if (req->content_len > 0 && req->content_len >= max) return -1;
     int total = 0;
+    int64_t t0 = esp_timer_get_time();
     while ((size_t)total < max - 1) {
+        if (esp_timer_get_time() - t0 > BODY_MAX_US) { buf[0] = 0; return -1; }
         int ret = httpd_req_recv(req, buf + total, max - total - 1);
         if (ret > 0) { total += ret; continue; }
         if (ret == 0) break;                        // koniec strumienia
@@ -713,7 +720,6 @@ static esp_err_t handle_meters_clear(httpd_req_t *req) {
 
 static esp_err_t handle_meters(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_sendstr_chunk(req, "[");
     int count = wmbus_decoder_get_count();   // petla po slotach z danymi
     bool first_meter = true;
@@ -752,7 +758,6 @@ static esp_err_t handle_meters(httpd_req_t *req) {
 // Surowe ramki wMbus z bufora (najnowsze pierwsze) — Web UI dekoduje je lokalnie
 static esp_err_t handle_frames(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_sendstr_chunk(req, "[");
     int count = wmbus_decoder_raw_count();
     for (int i = 0; i < count; i++) {
@@ -1447,10 +1452,11 @@ static esp_err_t handle_ota_url(httpd_req_t *req) {
     if (!ota_url_allowed(url)) {
         ESP_LOGW(TAG, "OTA: URL '%s' odrzucony (poza whitelist)", url);
         httpd_resp_set_status(req, "400 Bad Request");
-        resp_json(req, "{\"error\":\"URL poza whitelist (github.com, objects.githubusercontent.com, api.github.com, www.smartinhome.pl); wymagane https://\"}");
+        resp_json(req, "{\"error\":\"Dozwolone tylko wydania smartinhome/SIHOS17 na GitHubie i www.smartinhome.pl (https)\"}");
         return ESP_OK;
     }
     resp_ok(req);
+    history_flush();   // beta466: jak przy aktualizacji z GitHuba - nie gub biezacej godziny
     ota_start_from_url(url);
     return ESP_OK;
 }
@@ -1479,9 +1485,32 @@ static esp_err_t handle_ota_upload(httpd_req_t *req) {
         return ESP_OK;
     }
 
+    // beta466: dwa zapisy naraz do tej samej partycji daja uszkodzony obraz.
+    if (ota_in_progress()) { resp_err(req, "aktualizacja z internetu juz trwa"); return ESP_OK; }
+
     const int CH = 4096;
     char *buf = malloc(CH);
     if (!buf) { resp_err(req, "brak pamieci"); return ESP_OK; }
+
+    // beta466: najpierw poczatek pliku - obcy albo uszkodzony plik odpada, zanim
+    // cokolwiek zapisze sie na flash (tam lezy poprzednia wersja, do ktorej
+    // modul moze wrocic).
+    int64_t t0 = esp_timer_get_time();
+    int head = 0, stall = 0;
+    while (head < OTA_HEAD_NEED) {
+        int r = httpd_req_recv(req, buf + head, OTA_HEAD_NEED - head);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++stall <= 6) continue;
+        if (r <= 0) { free(buf); resp_err(req, "blad odbioru pliku"); return ESP_OK; }
+        head += r;
+    }
+    const char *bad = ota_image_check(buf, (size_t)head);
+    if (bad) {
+        free(buf);
+        ESP_LOGW(TAG, "OTA upload: %s", bad);
+        resp_err(req, bad);
+        return ESP_OK;
+    }
+    ota_confirm_now("aktualizacja z panelu");   // bez tego esp_ota_begin odmawia
 
     esp_ota_handle_t h = 0;
     if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) {
@@ -1491,10 +1520,11 @@ static esp_err_t handle_ota_upload(httpd_req_t *req) {
     // do godziny stanu. Gdyby zapis jednak utknal, sih_wd zrestartuje modul.
     history_flush();
 
-    size_t got = 0;
-    int stall = 0;
-    bool ok = true;
-    while (got < len) {
+    size_t got = (size_t)head;
+    bool ok = esp_ota_write(h, buf, (size_t)head) == ESP_OK;
+    stall = 0;
+    while (ok && got < len) {
+        if (esp_timer_get_time() - t0 > UPLOAD_MAX_US) { ok = false; break; }
         int want = (len - got > (size_t)CH) ? CH : (int)(len - got);
         int r = httpd_req_recv(req, buf, want);
         // beta463: chwilowy zastoj WiFi (timeout 5 s) nie przerywa wgrywania.
@@ -1592,6 +1622,7 @@ static esp_err_t handle_factory_reset(httpd_req_t *req) {
     vTaskDelay(pdMS_TO_TICKS(500));
     // Historia i lista sledzonych pol leza na OSOBNYM systemie plikow, nie w NVS -
     // bez tego po resecie zostawaly wykresy i zaznaczone wartosci.
+    cfg_mirror_drop();    // beta466: najpierw kopia ustawien, inaczej wrocilyby po starcie
     history_erase_all();
     nvs_config_reset();   // kasuje cala konfiguracje (liczniki, klucze, wifi, dashboard)
     esp_restart();
@@ -1718,6 +1749,20 @@ static esp_err_t handle_netcfg(httpd_req_t *req) {
         if (read_body(req, body, sizeof(body)) <= 0) { resp_err(req, "brak danych"); return ESP_OK; }
         if (strstr(body, "\"confirm\":true")) {
             wifi_manager_netcfg_confirm();
+        } else if (strstr(body, "\"ap_pass\":")) {
+            // beta466: haslo sieci modulu (AP). Puste = nowe losowe.
+            cJSON *j = cJSON_Parse(body);
+            const cJSON *p = j ? cJSON_GetObjectItemCaseSensitive(j, "ap_pass") : NULL;
+            const char *err = cJSON_IsString(p) ? wifi_manager_ap_pass_set(p->valuestring) : "zly JSON";
+            cJSON_Delete(j);
+            if (err) { resp_err(req, err); return ESP_OK; }
+            char out[640];
+            wifi_manager_netcfg_json(out, sizeof(out));
+            resp_json(req, out);
+            vTaskDelay(pdMS_TO_TICKS(500));   // zmiana rozlacza klientow AP - najpierw odpowiedz
+            wifi_manager_ap_pass_apply();
+            display_eink_wake();
+            return ESP_OK;
         } else {
             bool on = (strstr(body, "\"static\":true") != NULL);
             char ip[16] = "", mask[16] = "", gw[16] = "", dns[16] = "";
@@ -1734,7 +1779,7 @@ static esp_err_t handle_netcfg(httpd_req_t *req) {
             return ESP_OK;
         }
     }
-    char buf[512];
+    char buf[640];
     wifi_manager_netcfg_json(buf, sizeof(buf));
     resp_json(req, buf);
     return ESP_OK;
@@ -1895,7 +1940,7 @@ static esp_err_t handle_backup_get(httpd_req_t *req) {
 static bool bk_read(httpd_req_t *req, void *out, int n,
                     char *ring, int ring_cap, int *rlen, int *rpos) {
     char *dst = (char *)out;
-    int got = 0;
+    int got = 0, stall = 0;
     while (got < n) {
         if (*rpos < *rlen) {
             int take = *rlen - *rpos;
@@ -1905,12 +1950,46 @@ static bool bk_read(httpd_req_t *req, void *out, int n,
             continue;
         }
         int r = httpd_req_recv(req, ring, ring_cap);
+        // beta466: chwilowy zastoj Wi-Fi nie przerywa wgrywania (jak w OTA)
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++stall <= 6) continue;
         if (r <= 0) return false;
         *rlen = r; *rpos = 0;
     }
     return true;
 }
 
+// beta466: liczniki z pliku kopii. Teksty musza miec koniec i zwykle znaki, a
+// klucz AES postac 32 znakow hex - uszkodzony plik nie moze wprowadzic odczytu
+// poza pole ani zepsuc odpowiedzi API.
+static bool bk_plain(const char *s) {
+    for (; *s; s++)
+        if (*s < 0x20 || *s > 0x7E || *s == '"' || *s == '\\' || *s == '<') return false;
+    return true;
+}
+
+static bool bk_meters_ok(meter_config_t *m, int n) {
+    for (int i = 0; i < n; i++, m++) {
+        m->id_hex[sizeof(m->id_hex) - 1] = 0;
+        m->type[sizeof(m->type) - 1] = 0;
+        m->key[sizeof(m->key) - 1] = 0;
+        m->name[sizeof(m->name) - 1] = 0;
+        uint8_t en;
+        memcpy(&en, &m->enabled, 1);         // bool o wartosci innej niz 0/1 jest niedozwolony
+        m->enabled = en != 0;
+        name_clean(m->name);
+        if (!bk_plain(m->id_hex) || !bk_plain(m->type)) return false;
+        size_t k = 0;
+        while (isxdigit((unsigned char)m->key[k])) k++;
+        if (m->key[0] && (k != 32 || m->key[k])) {
+            ESP_LOGW(TAG, "Kopia: licznik %s - klucz AES uszkodzony, pomijam", m->id_hex);
+            m->key[0] = 0;
+        }
+    }
+    return true;
+}
+
+// POST /api/backup?need=N   N = miejsce na flashu potrzebne na pliki (liczy panel)
+//                 rebuild=1 formatuj pamiec historii (przycisk "Odbudowa")
 static esp_err_t handle_backup_post(httpd_req_t *req) {
     // Odczyt STRUMIENIOWY - kopia z archiwum ma setki kilobajtow, a wczesniej
     // musiala zmiescic sie w calosci w buforze 60 kB w RAM.
@@ -1925,10 +2004,24 @@ static esp_err_t handle_backup_post(httpd_req_t *req) {
     int restored = 0;
     long bytes = 0;
     uint8_t mc = 0;
-    // beta442: zawsze formatowanie partycji (parametr ?rebuild=1 z bety 441 jest
-    // ignorowany, oba przyciski robia to samo). Liczniki zapisu - zeby nieudany
-    // zapis pliku nie konczyl sie komunikatem "przywrocono".
-    bool formatted = false;
+    // Liczniki zapisu - zeby nieudany zapis pliku nie konczyl sie komunikatem
+    // "przywrocono".
+    // beta466: domyslnie pliki ida do przygotowalni obok dzialajacej historii
+    // (staged) i przerwane wgrywanie nic nie psuje. Formatowanie zostaje dla
+    // "Odbudowy" i gdy obie historie naraz sie nie mieszcza.
+    bool formatted = false, staged = false, rebuild = false;
+    size_t need = (size_t)req->content_len * 2 + 128 * 1024;
+    int64_t t0 = esp_timer_get_time();
+    {
+        char q[64], v[16];
+        if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+            if (httpd_query_key_value(q, "rebuild", v, sizeof(v)) == ESP_OK) rebuild = (v[0] == '1');
+            if (httpd_query_key_value(q, "need", v, sizeof(v)) == ESP_OK) {
+                unsigned long x = strtoul(v, NULL, 10);
+                if (x >= req->content_len && x < 16UL * 1024 * 1024) need = x;
+            }
+        }
+    }
     int failed = 0;
 
     char hdr[5];
@@ -1950,6 +2043,7 @@ static esp_err_t handle_backup_post(httpd_req_t *req) {
     if (mlen != (uint32_t)mc * sizeof(meter_config_t)) goto bad;
     memset(cfg.meters, 0, sizeof(cfg.meters));
     if (mlen && !bk_read(req, cfg.meters, (int)mlen, ring, CH, &rlen, &rpos)) goto bad;
+    if (!bk_meters_ok(cfg.meters, mc)) goto bad;
     cfg.meter_count = mc;
 
     if (ver >= 3) {
@@ -1983,16 +2077,21 @@ static esp_err_t handle_backup_post(httpd_req_t *req) {
     // licznika z dwoch roznych momentow dawaly absurdalne slupki).
     // beta442: zawsze formatowanie - kasowanie pliku po pliku trzymalo blokade
     // historii dluzej, niz pozwala jej straznik (restart w polowie przywracania).
-    if (!history_fs_rebuild()) {
-        free(ring); free(tmp);
-        resp_err(req, "formatowanie pamieci historii nieudane");
-        return ESP_OK;
+    // beta466: tylko gdy przygotowalnia nie wchodzi w gre.
+    if (!rebuild) staged = history_import_begin(need);
+    if (!staged) {
+        if (!history_fs_rebuild()) {
+            free(ring); free(tmp);
+            resp_err(req, "formatowanie pamieci historii nieudane");
+            return ESP_OK;
+        }
+        formatted = true;
     }
-    formatted = true;
     sih_wd_http_enter(req->uri);   // po formatowaniu liczymy od nowa
 
     while (1) {
         uint8_t nlen;
+        if (esp_timer_get_time() - t0 > UPLOAD_MAX_US) goto bad;
         if (!bk_read(req, &nlen, 1, ring, CH, &rlen, &rpos)) goto bad;
         if (nlen == 0) break;              // znacznik konca
         if (nlen >= 64) goto bad;
@@ -2035,9 +2134,16 @@ static esp_err_t handle_backup_post(httpd_req_t *req) {
         } else {
             failed++;
             ESP_LOGE(TAG, "Przywracanie: zapis %s nieudany (errno=%d)", nm, errno);
+            if (staged) goto bad;      // obecna historia zostaje nietknieta
         }
     }
+    if (staged) {
+        // Od znacznika podmiana sie dokonczy, chocby zaraz zabraklo pradu.
+        sih_wd_http_enter(req->uri);
+        if (!history_import_arm()) { failed++; goto bad; }
+    }
     nvs_config_save(&cfg);   // beta442: dopiero po wgraniu wszystkich plikow
+    if (staged) history_import_swap();
 
     // Znacznik: po restarcie pierwsza ramka ma zaczac biezaca dobe od nowa.
     history_mark_rebase();
@@ -2058,6 +2164,14 @@ static esp_err_t handle_backup_post(httpd_req_t *req) {
 
 bad:
     free(ring); free(tmp);
+    if (staged) {
+        sih_wd_http_enter(req->uri);
+        history_import_cancel();
+        ESP_LOGW(TAG, "Przywracanie kopii przerwane - historia bez zmian");
+        resp_err(req, failed ? "zapis kopii nieudany - dotychczasowa historia zostala bez zmian"
+                             : "plik kopii uszkodzony albo wgrywanie przerwane - historia bez zmian");
+        return ESP_OK;
+    }
     if (formatted) {
         // beta442: pamiec juz sformatowana, a kopia urwana. Bez restartu historia
         // zostalaby wylaczona do nastepnego uruchomienia.
@@ -2116,7 +2230,6 @@ static esp_err_t handle_logs(httpd_req_t *req) {
     if (!logbuf) { httpd_resp_send_500(req); return ESP_OK; }
     size_t n = log_buffer_dump(logbuf, LCAP);
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_send(req, logbuf, n);
     free(logbuf);
     return ESP_OK;

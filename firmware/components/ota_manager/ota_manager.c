@@ -23,6 +23,8 @@
 #include "nvs_config.h"
 #include "wifi_manager.h"
 #include "weather.h"
+#include "sih_wd.h"
+#include <stddef.h>
 #include <limits.h>
 #include <string.h>
 
@@ -31,27 +33,48 @@ static ota_status_t s_status = { .state = OTA_STATE_IDLE };
 
 // Whitelist dozwolonych zrodel OTA. Bez tego /api/ota/url przyjmowal DOWOLNY
 // URL - atakujacy w LAN mogl wskazac obraz z wlasnego serwera i przejac modul
-// (SSRF + RCE). Kazde URL musi zaczynac sie od jednego z tych prefiksow:
-// - https://github.com/                    (releases attachments, redirect)
-// - https://objects.githubusercontent.com/  (rzeczywisty CDN GitHub po redirect)
-// - https://api.github.com/                 (metadata dla ota_start_from_github)
-// - https://www.smartinhome.pl/             (autorski serwer usera)
+// (SSRF + RCE). Kazde URL musi zaczynac sie od jednego z tych prefiksow.
+// beta466: z GitHuba tylko wydania TEGO repozytorium. Wczesniej przechodzil
+// kazdy adres github.com, czyli takze plik z cudzego konta. Przekierowania na
+// serwery plikow GitHuba obsluguje klient HTTP - tych adresow tu nie trzeba.
 // Wymuszamy https:// - plain HTTP jest zaslepione (MITM = podmiana firmware).
 static const char * const OTA_URL_WHITELIST[] = {
-    "https://github.com/",
-    "https://objects.githubusercontent.com/",
-    "https://api.github.com/",
+    "https://github.com/smartinhome/SIHOS17/releases/",
     "https://www.smartinhome.pl/",
     NULL
 };
 
 bool ota_url_allowed(const char *url) {
     if (!url || url[0] == 0) return false;
+    // ".." (takze zakodowane) wyprowadziloby poza dozwolony katalog.
+    if (strstr(url, "..") || strcasestr(url, "%2e") || strchr(url, '\\')) return false;
     for (int i = 0; OTA_URL_WHITELIST[i] != NULL; i++) {
         size_t plen = strlen(OTA_URL_WHITELIST[i]);
         if (strncmp(url, OTA_URL_WHITELIST[i], plen) == 0) return true;
     }
     return false;
+}
+
+// beta466: obraz musi byc firmware tego modulu. Sam uklad ESP32-C6 to za malo -
+// przechodzil kazdy projekt na ten uklad, a po restarcie zostawal kabel.
+const char *ota_image_check(const void *head, size_t len) {
+    _Static_assert(OTA_HEAD_NEED == sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t)
+                                    + sizeof(esp_app_desc_t), "OTA_HEAD_NEED");
+    if (len < OTA_HEAD_NEED) return "Plik nie jest firmware";
+    const uint8_t *b = (const uint8_t *)head;
+    esp_image_header_t ih;
+    memcpy(&ih, b, sizeof(ih));
+    uint32_t magic;
+    const uint8_t *d = b + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+    memcpy(&magic, d + offsetof(esp_app_desc_t, magic_word), sizeof(magic));
+    if (ih.magic != ESP_IMAGE_HEADER_MAGIC || magic != ESP_APP_DESC_MAGIC_WORD)
+        return "Plik nie jest firmware";
+    if (ih.chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID) return "Firmware dla innego ukladu ESP32";
+    const esp_app_desc_t *cur = esp_app_get_description();
+    if (strncmp((const char *)d + offsetof(esp_app_desc_t, project_name), cur->project_name,
+                sizeof(cur->project_name)) != 0)
+        return "To firmware innego urzadzenia";
+    return NULL;
 }
 
 // beta410: radio, e-ink i API ESPHome zatrzymujemy na czas pobierania. Po
@@ -109,7 +132,7 @@ static int64_t ota_build_stamp(const char *date, const char *time) {
 // Range od ostatniego zapisanego bajtu. Poprawnosc i tak sprawdza esp_ota_end
 // (suma SHA-256 obrazu), wiec sklejony obraz nie ma szans przejsc z bledem.
 #define OTA_DL_BUF       4096
-#define OTA_HDR_NEED     ((int)(sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)))
+#define OTA_HDR_NEED     OTA_HEAD_NEED
 #define OTA_MAX_NOPROG   6     // kolejne proby bez zadnego postepu
 #define OTA_MAX_TRIES    30    // twardy limit polaczen na jedna aktualizacje
 #define OTA_MAX_STALL    2     // ile razy z rzedu read moze zwrocic timeout
@@ -272,16 +295,11 @@ static dl_result_t ota_download(const char *url) {
 
                 if (!ota_open) {
                     if (fill < OTA_HDR_NEED) continue;     // naglowek jeszcze niepelny
-                    const esp_image_header_t *ih = (const esp_image_header_t *)buf;
                     const esp_app_desc_t *nd = (const esp_app_desc_t *)
                         (buf + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
-                    if (ih->magic != ESP_IMAGE_HEADER_MAGIC || nd->magic_word != ESP_APP_DESC_MAGIC_WORD) {
-                        snprintf(s_status.error, sizeof(s_status.error), "Pobrany plik nie jest firmware");
-                        fatal = true;
-                        break;
-                    }
-                    if (ih->chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID) {
-                        snprintf(s_status.error, sizeof(s_status.error), "Firmware dla innego ukladu ESP32");
+                    const char *bad = ota_image_check(buf, (size_t)fill);
+                    if (bad) {
+                        snprintf(s_status.error, sizeof(s_status.error), "%s", bad);
                         fatal = true;
                         break;
                     }
@@ -405,8 +423,8 @@ static void ota_url_task(void *arg) {
     if (!ota_url_allowed(url)) {
         // Pelna lista dozwolonych w logu (ma miejsce), s_status.error jest krotki
         // wiec krotki komunikat dla UI (uzytkownik zajrzy do logow po szczegoly).
-        ESP_LOGE(TAG, "OTA: URL '%s' nie na whitelist (dozwolone: github.com, "
-                      "objects.githubusercontent.com, api.github.com, www.smartinhome.pl)", url);
+        ESP_LOGE(TAG, "OTA: URL '%s' nie na whitelist (dozwolone: wydania "
+                      "smartinhome/SIHOS17 na GitHubie i www.smartinhome.pl)", url);
         snprintf(s_status.error, sizeof(s_status.error),
                  "URL poza whitelist (szczegoly w logach)");
         s_status.state = OTA_STATE_FAILED;
@@ -702,6 +720,7 @@ void ota_start_from_github(bool beta_channel, const char *tag) {
         ESP_LOGW(TAG, "OTA juz w toku");
         return;
     }
+    ota_confirm_now("aktualizacja z panelu");   // bez tego esp_ota_begin odmawia
     s_status.state    = OTA_STATE_IDLE;
     s_status.error[0] = 0;
     s_gh_beta = beta_channel;
@@ -908,25 +927,81 @@ static void upd_init(void) {
     if (esp_timer_create(&ta, &s_upd_timer) == ESP_OK) upd_schedule(UPD_FIRST_S);
 }
 
+// ── beta466: nowa wersja na probie ──
+// Wczesniej obraz byl potwierdzany zaraz po starcie, zanim ruszylo Wi-Fi, radio
+// i panel - wersja, ktora wywracala sie chwile pozniej, zostawala na stale i
+// modul restartowal sie bez konca. Teraz potwierdzenie przychodzi po
+// CONFIRM_S s poprawnej pracy. Do tego czasu blad krytyczny, straznik albo
+// zanik zasilania oznacza powrot do poprzedniej wersji (robi to bootloader).
+#define CONFIRM_S     90
+#define BOOT_LIMIT_S  600     // start (z przenoszeniem historii) trwa najwyzej ok. minuty
+
+static volatile bool      s_pending;     // obraz czeka na potwierdzenie
+static volatile bool      s_boot_done;
+static int64_t            s_boot_us;
+static esp_timer_handle_t s_conf_timer;
+
+void ota_confirm_now(const char *why) {
+    if (!s_pending) return;
+    s_pending = false;
+    if (s_conf_timer) esp_timer_stop(s_conf_timer);
+    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+    if (e == ESP_OK) ESP_LOGI(TAG, "OTA: nowa wersja potwierdzona (%s)", why);
+    else             ESP_LOGW(TAG, "OTA: mark_app_valid blad: %s", esp_err_to_name(e));
+}
+
+static void confirm_cb(void *arg) {
+    (void)arg;
+    if (!s_pending) return;
+    int64_t up = esp_timer_get_time();
+    if (!s_boot_done) {
+        if (up < (int64_t)BOOT_LIMIT_S * 1000000LL) return;
+        ESP_LOGE(TAG, "OTA: nowa wersja nie dokonczyla startu w %d s - powrot do poprzedniej", BOOT_LIMIT_S);
+        esp_restart();
+    }
+    if (up - s_boot_us < (int64_t)CONFIRM_S * 1000000LL) return;
+    wifi_state_t w = wifi_manager_get_state();
+    if (w != WIFI_STATE_CONNECTED && w != WIFI_STATE_AP_MODE) return;
+    if (!sih_wd_worker_ok()) return;
+    ota_confirm_now("modul pracuje poprawnie");
+}
+
+// Restart zlecony przez uzytkownika albo planowy (np. zmiana sieci) w czasie
+// proby nie moze cofac wersji. Blad krytyczny nie przechodzi przez
+// esp_restart(), a restart od straznika rozpoznajemy po fladze.
+static void confirm_on_restart(void) {
+    if (s_pending && s_boot_done && !sih_wd_tripped()) ota_confirm_now("planowy restart");
+}
+
+void ota_manager_boot_done(void) {
+    s_boot_us = esp_timer_get_time();
+    s_boot_done = true;
+}
+
+bool ota_in_progress(void) {
+    return s_status.state == OTA_STATE_DOWNLOADING || s_status.state == OTA_STATE_WRITING ||
+           s_status.state == OTA_STATE_SUCCESS;
+}
+
 void ota_manager_init(void) {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    ESP_LOGI(TAG, "Biezaca partycja: %s", running->label);
+    ESP_LOGI(TAG, "Biezaca partycja: %s, wersja %s", running->label, ota_get_running_version());
 
-    // Potwierdz ze firmware dziala (anuluj rollback).
-    // Bez tego kolejny OTA zwroci ESP_ERR_OTA_ROLLBACK_INVALID_STATE.
     esp_ota_img_states_t state;
-    if (esp_ota_get_state_partition(running, &state) == ESP_OK) {
-        if (state == ESP_OTA_IMG_PENDING_VERIFY) {
-            ESP_LOGI(TAG, "OTA: firmware w stanie PENDING_VERIFY - potwierdzam jako sprawny");
-            esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
-            if (e == ESP_OK)
-                ESP_LOGI(TAG, "OTA: firmware potwierdzony, rollback anulowany");
-            else
-                ESP_LOGW(TAG, "OTA: mark_app_valid blad: %s", esp_err_to_name(e));
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        s_pending = true;
+        const esp_timer_create_args_t a = { .callback = confirm_cb, .name = "ota_conf" };
+        if (esp_timer_create(&a, &s_conf_timer) == ESP_OK &&
+            esp_timer_start_periodic(s_conf_timer, 10 * 1000000ULL) == ESP_OK &&
+            esp_register_shutdown_handler(confirm_on_restart) == ESP_OK) {
+            ESP_LOGW(TAG, "OTA: nowa wersja na probie - potwierdzenie po %d s poprawnej pracy", CONFIRM_S);
         } else {
-            ESP_LOGI(TAG, "OTA: stan partycji = %d (juz potwierdzony)", state);
+            ota_confirm_now("brak pamieci na probe");
         }
     }
+    const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
+    if (bad) ESP_LOGW(TAG, "OTA: wersja z partycji %s zostala wczesniej cofnieta", bad->label);
     upd_init();   // beta411: sprawdzanie wersji oficjalnej (pierwsze za 5 min)
 }
 
@@ -936,6 +1011,7 @@ void ota_start_from_url(const char *url) {
         ESP_LOGW(TAG, "OTA juz w toku");
         return;
     }
+    ota_confirm_now("aktualizacja z panelu");   // bez tego esp_ota_begin odmawia
     char *url_copy = strdup(url);
     s_status.state = OTA_STATE_DOWNLOADING;
     s_status.progress_pct = 0;

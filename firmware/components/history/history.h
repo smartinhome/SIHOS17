@@ -192,6 +192,14 @@ typedef void (*history_file_fn)(void *ctx, const char *rel, const char *path);
 void history_export_each(int pass, history_file_fn fn, void *ctx);
 // Wgrywanie pliku z kopii: nazwa z kopii (nowy uklad albo stare ha_/hc_/hm_),
 // dane do pliku tymczasowego, potem commit przenosi albo przelicza.
+// beta466: bezpieczne przywracanie. Pliki z kopii trafiaja najpierw do katalogu
+// roboczego obok dzialajacej historii, a podmiana (same zmiany nazw) rusza
+// dopiero, gdy cala kopia jest na miejscu. Przerwane wgrywanie nic nie zmienia,
+// a przerwana podmiane konczy nastepny start modulu.
+bool history_import_begin(size_t need);   // false = nie zmiesci sie obok obecnej historii
+void history_import_cancel(void);         // posprzataj po nieudanym wgrywaniu
+bool history_import_arm(void);            // kopia kompletna - od teraz podmiana sie dokonczy
+bool history_import_swap(void);           // podmien; potem trzeba zrestartowac modul
 bool history_import_name_ok(const char *name);
 FILE *history_import_open(void);
 bool history_import_commit(const char *name);   // po fclose pliku z open

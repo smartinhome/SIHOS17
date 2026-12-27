@@ -4,6 +4,11 @@
 #include "display_eink.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "sih_wd.h"
+#include "wifi_manager.h"
+#include "lwip/sockets.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "WEBSERVER";
 static httpd_handle_t s_server = NULL;
@@ -44,6 +49,60 @@ static esp_err_t favicon_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+// ── beta466: sonda serwera ──
+// Serwer obsluguje polaczenia po kolei jednym zadaniem. Polaczenie, ktore
+// wysyla naglowki po bajcie co kilka sekund, zajmowalo go bez konca, a straznik
+// tego nie widzial, bo zadne zapytanie jeszcze sie nie zaczelo. Co 10 s
+// podrzucamy serwerowi puste zlecenie: niewykonane po PROBE_CLOSE_S (gdy nic nie
+// jest obslugiwane) = zamykamy polaczenia. Gdy i to nie pomoze - restart
+// (WD_PROBE_S w sih_wd.c).
+#define WEB_SOCKETS    7
+#define PROBE_CLOSE_S  60
+
+static volatile bool s_probe_out = false;
+static TickType_t    s_probe_since, s_probe_closed;
+
+static void probe_work(void *arg) { (void)arg; s_probe_out = false; }
+
+static uint32_t web_probe(void) {
+    TickType_t now = xTaskGetTickCount();
+    if (!s_server) return 0;
+    if (!s_probe_out || sih_wd_http_busy()) {
+        if (!s_probe_out) {
+            s_probe_out = true;
+            if (httpd_queue_work(s_server, probe_work, NULL) != ESP_OK) s_probe_out = false;
+        }
+        s_probe_since = s_probe_closed = now;   // trwajacego zapytania pilnuje straznik
+        return 0;
+    }
+    uint32_t s = (uint32_t)(now - s_probe_since) / configTICK_RATE_HZ;
+    if ((uint32_t)(now - s_probe_closed) / configTICK_RATE_HZ >= PROBE_CLOSE_S) {
+        s_probe_closed = now;
+        int fds[WEB_SOCKETS];
+        size_t n = WEB_SOCKETS;
+        if (httpd_get_client_list(s_server, &n, fds) == ESP_OK) {
+            ESP_LOGW(TAG, "Serwer WWW zajety od %u s - zamykam polaczenia (%u)", (unsigned)s, (unsigned)n);
+            for (size_t i = 0; i < n; i++) shutdown(fds[i], SHUT_RDWR);
+        }
+        httpd_queue_work(s_server, probe_work, NULL);   // na wypadek zgubionego zlecenia
+    }
+    return s;
+}
+
+// BOOT przez 10 s: wylacz logowanie i usun wlasne haslo sieci modulu. Zadanie
+// przycisku ma 3 KB stosu, wiec zapis do NVS idzie osobno.
+static void ap_reset_task(void *arg) {
+    (void)arg;
+    wifi_manager_ap_pass_reset();
+    display_eink_wake();
+    vTaskDelete(NULL);
+}
+
+static void boot_hold(void) {
+    auth_button_reset();
+    xTaskCreate(ap_reset_task, "ap_reset", 4096, NULL, 3, NULL);
+}
+
 void webserver_init(void) {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_uri_handlers = 64;   // beta452: 61 w uzyciu (/api/history/export) - zapas na kolejne
@@ -51,11 +110,11 @@ void webserver_init(void) {
     // rozszerzeniu przypiec do 32), bo modyfikuja ja przed zapisem.
     cfg.stack_size       = 12288;
     cfg.lru_purge_enable = true;
-    cfg.max_open_sockets = 7;   // limit gniazd httpd; reszta z puli LWIP wolna dla OTA
+    cfg.max_open_sockets = WEB_SOCKETS;   // limit gniazd httpd; reszta z puli LWIP wolna dla OTA
     // beta404: logowanie do panelu. Ustawienia z NVS przed pierwszym zapytaniem;
     // przycisk BOOT trzymany 10 s wylacza logowanie (zapomniane haslo).
     auth_init();
-    display_eink_set_hold_cb(auth_button_reset);
+    display_eink_set_hold_cb(boot_hold);
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
     httpd_uri_t root = {
         .uri          = "/",
@@ -71,6 +130,7 @@ void webserver_init(void) {
     };
     httpd_register_uri_handler(s_server, &favicon);
     api_register_handlers(s_server);
+    sih_wd_set_http_probe(web_probe);
     ESP_LOGI(TAG, "Serwer HTTP uruchomiony na porcie 80 (panel wbudowany, %u B gz)",
              (unsigned)(index_html_gz_end - index_html_gz_start));
 }

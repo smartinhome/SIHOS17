@@ -22,6 +22,8 @@
 #include "freertos/task.h"
 #include "sih_wd.h"
 #include "weather.h"
+#include "cfg_mirror.h"
+#include "esp_system.h"
 
 static const char *TAG = "MAIN";
 
@@ -40,14 +42,15 @@ void app_main(void) {
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES ||
         ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "Pamiec ustawien nieczytelna (%s) - kasuje, ustawienia wroca z kopii", esp_err_to_name(ret));
         ESP_ERROR_CHECK(nvs_flash_erase());
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
 
-    // OTA: potwierdz sprawnosc firmware NATYCHMIAST po nvs, zanim cokolwiek
-    // innego (wifi/radio/led/dekoder) zdazy ewentualnie crashnac. Bez tego
-    // bootloader z wlaczonym rollbackiem cofnie obraz przy nastepnym restarcie.
+    // OTA: nowa wersja zostaje na probie do konca startu i 90 s poprawnej
+    // pracy (ota_manager_boot_done nizej). beta466: wczesniej potwierdzala sie
+    // juz tutaj, wiec powrot do poprzedniej wersji nigdy nie mogl zadzialac.
     ota_manager_init();
 
     // Netif + event loop
@@ -87,9 +90,18 @@ void app_main(void) {
     if (display_eink_init(&eink_cfg)) {
         display_eink_show_splash();  // logo SIH + QR (ekran startowy)
     }
+    // beta466: osobne haslo sieci AP tylko tam, gdzie jest je gdzie odczytac.
+    wifi_manager_ap_display(display_eink_present());
 
     // Dekoder wMbus
     history_init();   // montuje SPIFFS, wczytuje historie
+    if (history_fs_ok()) {   // beta466: kopia ustawien obok historii
+        if (cfg_mirror_restore()) {
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();   // czysty start z odzyskanymi ustawieniami
+        }
+        cfg_mirror_sync();
+    }
     {
         sih_config_t lc = nvs_config_get();
         led_rx_init(lc.led_enabled, lc.led_brightness, lc.led_blink_ms);
@@ -113,5 +125,6 @@ void app_main(void) {
              (unsigned)esp_get_free_heap_size(),
              (unsigned)esp_get_minimum_free_heap_size(),
              (unsigned)heap_caps_get_total_size(MALLOC_CAP_DEFAULT));
+    ota_manager_boot_done();   // beta466: od teraz liczy sie proba nowej wersji
     ESP_LOGI(TAG, "System gotowy");
 }

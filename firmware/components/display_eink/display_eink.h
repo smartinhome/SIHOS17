@@ -22,6 +22,11 @@ typedef struct {
 // Magistrala musi byc juz zainicjalizowana (przez cc1101_init).
 bool display_eink_init(const display_eink_config_t *cfg);
 
+// beta466: czy wyswietlacz faktycznie jest podlaczony. Znane po pierwszym
+// pelnym odswiezeniu (ekran startowy): panel trzyma wtedy BUSY przez ok. sekundy,
+// a wolna linia jest sciagnieta do zera.
+bool display_eink_present(void);
+
 // Pokaz ekran startowy: logo SIH + kod QR do smartinhome.pl.
 void display_eink_show_splash(void);
 

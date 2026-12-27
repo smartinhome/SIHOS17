@@ -937,13 +937,8 @@ static void tracked_load(void) {
     fclose(f);
 }
 
-// beta441: odbudowa systemu plikow z kopii. Zamiast kasowac pliki jeden po
-// drugim (na zapchanym SPIFFS to tez trwa i sie nie udaje) formatujemy cala
-// partycje; potem handle_backup_post wgrywa pliki z kopii na czysty system
-// plikow i restartuje modul. RAM historii zwalniamy pod blokada, a samo
-// formatowanie (do minuty) idzie juz bez niej - inaczej straznik historii
-// uznalby to za zawieszenie. Do restartu historia nie dotyka plikow.
-bool history_fs_rebuild(void) {
+// Zatrzymaj historie: zwolnij RAM i nie dotykaj plikow az do restartu.
+static void hist_halt(void) {
     hist_lock(__func__);
     for (int i = 0; i < MAX_HIST_METERS; i++) {
         if (s_meters[i]) {
@@ -955,7 +950,16 @@ bool history_fs_rebuild(void) {
     memset(s_tracked, 0, sizeof(s_tracked));
     s_fs_ok = false;
     hist_unlock();
+}
 
+// beta441: odbudowa systemu plikow z kopii. Zamiast kasowac pliki jeden po
+// drugim (na zapchanym SPIFFS to tez trwa i sie nie udaje) formatujemy cala
+// partycje; potem handle_backup_post wgrywa pliki z kopii na czysty system
+// plikow i restartuje modul. RAM historii zwalniamy pod blokada, a samo
+// formatowanie (do minuty) idzie juz bez niej - inaczej straznik historii
+// uznalby to za zawieszenie. Do restartu historia nie dotyka plikow.
+bool history_fs_rebuild(void) {
+    hist_halt();
     ESP_LOGW(TAG, "Odbudowa: formatowanie pamieci historii...");
     int64_t t0 = esp_timer_get_time();
     esp_err_t r = esp_littlefs_format("littlefs");   // beta443: sekunda, nie minuta
@@ -1143,6 +1147,8 @@ static meter_hist_t *get_or_load(const char *id, bool create_if_missing);
 // pliku *.tmp: jesli docelowy .bin (lub tracked.txt) istnieje -> tmp to smiec,
 // unlink. Jesli docelowy nie istnieje -> odzyskaj przez rename (dane w .tmp sa
 // swiezsze niz brak pliku). Sensowne tylko po SPIFFS mount, przed load_meter.
+static void import_recover(void);    // nizej, przy kopii zapasowej
+
 static void hist_recover_stale_tmp(void) {
     if (!s_fs_ok) return;
     DIR *d = opendir("/spiffs");
@@ -1217,6 +1223,7 @@ void history_init(void) {
     // FAZA 3a hotfix: przed jakimkolwiek load_meter posprzataj sierotki .tmp.
     hist_recover_stale_tmp();
     remove("/spiffs/imp.part");      // niedokonczone wgrywanie pliku z kopii
+    import_recover();                // beta466: przerwana podmiana albo jej resztki
     {   // znacznik po przywroceniu kopii - kasujemy od razu, dziala jednorazowo
         FILE *rf = fopen(REBASE_FLAG, "rb");
         if (rf) { fclose(rf); remove(REBASE_FLAG); s_rebase_pending = true;
@@ -2417,6 +2424,158 @@ uint32_t history_write_stall_s(void) {
 // ---------- beta443: kopia zapasowa ----------
 #define IMP_PART "/spiffs/imp.part"
 
+// beta466: przygotowalnia. IMP_DIR ma taki sam uklad jak "/spiffs".
+#define IMP_DIR  "/spiffs/imp"
+#define OLD_DIR  "/spiffs/old"
+#define IMP_MARK "/spiffs/imp.ok"      // kopia kompletna, podmiana w toku
+static const char IMP_SUB[] = "cmna";  // "a" na koncu - patrz import_swap_run()
+static bool s_imp_stage = false;
+
+static bool path_exists(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0;
+}
+
+static void drop_tree(const char *dir) {
+    if (!path_exists(dir)) return;
+    rm_tree(dir, 0);
+    rmdir(dir);
+}
+
+bool history_import_begin(size_t need) {
+    s_imp_stage = false;
+    drop_tree(IMP_DIR);
+    drop_tree(OLD_DIR);
+    size_t total = 0, used = 0;
+    if (!s_fs_ok || esp_littlefs_info("littlefs", &total, &used) != ESP_OK) return false;
+    // Zapas ponad HS_FREE_MIN: ponizej tego progu biezace zapisy zaczelyby
+    // kasowac najstarsze krzywe z dzialajacej historii.
+    if (total - used < need + HS_FREE_MIN + 64 * 1024) {
+        ESP_LOGW(TAG, "Kopia: wolne %u B, potrzeba %u B - nie zmiesci sie obok obecnej historii",
+                 (unsigned)(total - used), (unsigned)need);
+        return false;
+    }
+    bool ok = mkdir(IMP_DIR, 0775) == 0;
+    char p[32];
+    // Wszystkie cztery katalogi, takze puste: brak katalogu znaczy potem
+    // "juz przeniesiony".
+    for (int i = 0; ok && IMP_SUB[i]; i++) {
+        snprintf(p, sizeof(p), IMP_DIR "/%c", IMP_SUB[i]);
+        ok = mkdir(p, 0775) == 0;
+    }
+    if (!ok) { drop_tree(IMP_DIR); return false; }
+    s_imp_stage = true;
+    return true;
+}
+
+void history_import_cancel(void) {
+    if (!s_imp_stage) return;
+    s_imp_stage = false;
+    remove(IMP_PART);
+    drop_tree(IMP_DIR);
+}
+
+bool history_import_arm(void) {
+    FILE *f = fopen(IMP_MARK, "wb");
+    if (!f) return false;
+    bool ok = fputc('1', f) != EOF && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) remove(IMP_MARK);
+    return ok;
+}
+
+// Pliki historii z katalogu glownego (h_*.bin, tracked.txt) miedzy katalogami.
+static bool move_root_files(const char *from, const char *to) {
+    // Po kilka naraz: zmiana nazw w trakcie readdir potrafi pominac wpisy.
+    for (int pass = 0; pass < 40; pass++) {
+        char nm[8][64];
+        int n = 0;
+        DIR *d = opendir(from);
+        if (!d) return false;
+        struct dirent *de;
+        while (n < 8 && (de = readdir(d)) != NULL) {
+            if (strlen(de->d_name) >= sizeof(nm[0]) || !hs_rel_ok(de->d_name)) continue;
+            strlcpy(nm[n++], de->d_name, sizeof(nm[0]));
+        }
+        closedir(d);
+        if (n == 0) return true;
+        for (int i = 0; i < n; i++) {
+            char a[96], b[96];
+            snprintf(a, sizeof(a), "%s/%s", from, nm[i]);
+            snprintf(b, sizeof(b), "%s/%s", to, nm[i]);
+            if (rename(a, b) != 0) return false;
+        }
+    }
+    return false;
+}
+
+// Podmiana. Kazdy krok to jedna zmiana nazwy i mozna go powtorzyc, wiec po
+// zaniku pradu start modulu wola te funkcje od nowa. Katalog "a" idzie ostatni:
+// dopoki jest w IMP_DIR, pliki w katalogu glownym sa na pewno stare.
+static bool import_swap_run(void) {
+    if (!path_exists(OLD_DIR) && mkdir(OLD_DIR, 0775) != 0) return false;
+    if (path_exists(IMP_DIR "/a") && !move_root_files("/spiffs", OLD_DIR)) return false;
+    for (int i = 0; IMP_SUB[i]; i++) {
+        char live[32], old[32], imp[32];
+        snprintf(live, sizeof(live), "/spiffs/%c", IMP_SUB[i]);
+        snprintf(old, sizeof(old), OLD_DIR "/%c", IMP_SUB[i]);
+        snprintf(imp, sizeof(imp), IMP_DIR "/%c", IMP_SUB[i]);
+        if (!path_exists(imp)) continue;                       // juz przeniesiony
+        if (path_exists(live) && rename(live, old) != 0) return false;
+        if (rename(imp, live) != 0) return false;
+    }
+    if (path_exists(IMP_DIR) && !move_root_files(IMP_DIR, "/spiffs")) return false;
+    rmdir(IMP_DIR);
+    return remove(IMP_MARK) == 0;
+}
+
+bool history_import_swap(void) {
+    s_imp_stage = false;
+    hist_halt();
+    history_mark_rebase();
+    bool ok = import_swap_run();
+    if (!ok) ESP_LOGE(TAG, "Kopia: podmiana przerwana (errno=%d) - dokonczy ja restart", errno);
+    return ok;
+}
+
+// Stara historia po podmianie: kilkaset plikow, wiec kasuje ja osobne zadanie
+// o najnizszym priorytecie, juz podczas normalnej pracy.
+static void old_clean_task(void *arg) {
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(30000));
+    drop_tree(OLD_DIR);
+    ESP_LOGI(TAG, "Kopia: poprzednia historia usunieta");
+    vTaskDelete(NULL);
+}
+
+// Przy starcie, zaraz po zamontowaniu.
+static void import_recover(void) {
+    if (path_exists(IMP_MARK)) {
+        bool ok = import_swap_run();
+        ESP_LOGW(TAG, "Kopia: dokonczenie przerwanej podmiany - %s", ok ? "gotowe" : "nieudane");
+        if (!ok) return;                 // nastepny start sprobuje jeszcze raz
+    } else {
+        drop_tree(IMP_DIR);              // niedokonczone wgrywanie
+    }
+    if (path_exists(OLD_DIR) &&
+        xTaskCreate(old_clean_task, "hist_old", 6144, NULL, 1, NULL) != pdPASS)
+        drop_tree(OLD_DIR);
+}
+
+// Pliki ze starych kopii (do beta442) przeliczone na nowy uklad - tez do IMP_DIR.
+static bool emit_import(void *ctx, const char *rel, const void *data, size_t len) {
+    (void)ctx;
+    char p[112];
+    snprintf(p, sizeof(p), "%s/%s", s_imp_stage ? IMP_DIR : "/spiffs", rel);
+    if (!hs_mkdirs(p)) return false;
+    FILE *f = fopen(p, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) remove(p);
+    return ok;
+}
+
 static void export_dir(const char *rel_dir, history_file_fn fn, void *ctx) {
     char dpath[64];
     snprintf(dpath, sizeof(dpath), "/spiffs/%s", rel_dir);
@@ -2500,15 +2659,15 @@ bool history_import_commit(const char *name) {
     bool ok;
     if (old_flat_key(name, key)) {
         int recs = 0;
-        if (name[1] == 'a') ok = hs_import_old_arc(IMP_PART, key, &recs);
-        else ok = hs_import_old_crv(IMP_PART, key, name[1] == 'm', &recs);
+        if (name[1] == 'a') ok = hs_conv_old_arc(IMP_PART, key, 0, emit_import, NULL, &recs);
+        else ok = hs_conv_old_crv(IMP_PART, key, name[1] == 'm', emit_import, NULL, &recs);
         if (ok) ESP_LOGI(TAG, "Kopia: %s przeliczony (%d rekordow)", name, recs);
         remove(IMP_PART);
         return ok;
     }
     if (!hs_rel_ok(name)) { remove(IMP_PART); return false; }
     char path[96];
-    snprintf(path, sizeof(path), "/spiffs/%s", name);
+    snprintf(path, sizeof(path), "%s/%s", s_imp_stage ? IMP_DIR : "/spiffs", name);
     ok = hs_mkdirs(path) && rename(IMP_PART, path) == 0;
     if (!ok) remove(IMP_PART);
     return ok;

@@ -48,16 +48,19 @@ static inline void eink_unlock(void) { if (s_eink_mutex) xSemaphoreGive(s_eink_m
 
 // ---------- niski poziom SPI / GPIO ----------
 
-static void eink_wait_busy(void) {
+// Zwraca, ile ms panel byl zajety (-1 = nie zwolnil linii w 5 s).
+static int eink_wait_busy(void) {
     // BUSY = high oznacza zajety (SSD1680)
     int guard = 0;
+    TickType_t t0 = xTaskGetTickCount();
     while (gpio_get_level(s_cfg.pin_busy) == 1) {
         vTaskDelay(pdMS_TO_TICKS(10));
         if (++guard > 500) { // 5 s timeout
             ESP_LOGW(TAG, "BUSY timeout");
-            break;
+            return -1;
         }
     }
+    return (int)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS);
 }
 
 static void eink_cmd(uint8_t c) {
@@ -186,6 +189,11 @@ static void eink_set_cursor(void) {
     eink_data(0x00);
 }
 
+// beta466: pelne odswiezenie trwa ok. sekundy; bez panelu BUSY stoi na zerze.
+#define PRESENT_MIN_MS 200
+static bool s_present = false;
+bool display_eink_present(void) { return s_present; }
+
 static void eink_full_refresh(void) {
     // beta433: bez spi_device_acquire_bus. Magistrale dzielimy z CC1101, a blokada
     // trwala tez przez eink_wait_busy, czyli cale odswiezanie - radio nie moglo
@@ -212,7 +220,8 @@ static void eink_full_refresh(void) {
     // ON_FULL {0x22,0xC7} + ACTIVATE.
     eink_cmd(0x22); eink_data(0xC7);
     eink_cmd(0x20); // ACTIVATE
-    eink_wait_busy();
+    int ms = eink_wait_busy();
+    s_present = ms >= PRESENT_MIN_MS;
 }
 
 // Czesciowe odswiezanie - szybkie, bez migania. Wymaga wczesniejszego full
@@ -471,6 +480,7 @@ bool display_eink_init(const display_eink_config_t *cfg) {
     gpio_config_t in = {
         .mode = GPIO_MODE_INPUT,
         .pin_bit_mask = (1ULL << cfg->pin_busy),
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,   // beta466: bez panelu = "wolny"
     };
     gpio_config(&in);
 
@@ -843,6 +853,50 @@ static void draw_meter_page(const char *id, int page_no, int total_pages) {
     }
 }
 
+// Ile licznikow modul juz uslyszal w eterze (odswiezane co minute razem
+// z cala strona).
+static void detected_text(char *dl, size_t cap) {
+    int det = wmbus_decoder_get_seen_count();
+    if (det == 0) {
+        snprintf(dl, cap, "Nasłuchuję - brak liczników");
+    } else if (det == 1) {
+        snprintf(dl, cap, "Wykryto 1 licznik");
+    } else if (det % 10 >= 2 && det % 10 <= 4 && (det % 100 < 12 || det % 100 > 14)) {
+        snprintf(dl, cap, "Wykryto %d liczniki", det);   // 2-4, 22-24...
+    } else {
+        snprintf(dl, cap, "Wykryto %d liczników", det);  // 5+, 11-14...
+    }
+}
+
+// beta466: strona sieci modulu (tylko w trybie AP) - nazwa, haslo i adres panelu.
+static void draw_ap_page(int page_no, int total_pages) {
+    fb_clear_white();
+    fb_fill_rect(0, 0, LCD_W, 16, 1);
+    fb_draw_text_inv(&F14, 3, 0, "Połącz się z modułem");
+    if (total_pages > 1) {
+        char pg[24];   // -Os: "%d/%d" z dwoma int moze miec do 23 znakow
+        snprintf(pg, sizeof(pg), "%d/%d", page_no, total_pages);
+        int pgw = fb_text_width(&F14, pg);
+        fb_draw_text_inv(&F14, LCD_W - pgw - 4, 0, pg);
+    }
+    char ssid[33], pass[AP_PASS_MAX + 2], ip[16];
+    wifi_manager_ap_info(ssid, sizeof(ssid), pass, sizeof(pass));
+    wifi_manager_get_ip(ip, sizeof(ip));
+
+    fb_draw_text(&F14, 4, 20, "Sieć Wi-Fi:");
+    fb_draw_text(&F16, 4 + fb_text_width(&F14, "Sieć Wi-Fi: "), 19, ssid);
+    fb_draw_text(&F14, 4, 40, "Hasło:");
+    // Losowe (10 znakow) wchodzi duza czcionka, dlugie wlasne - mniejsza.
+    if (fb_text_width(&F24, pass) <= LCD_W - 8)      fb_draw_text(&F24, 4, 53, pass);
+    else if (fb_text_width(&F16, pass) <= LCD_W - 8) fb_draw_text(&F16, 4, 58, pass);
+    else                                             fb_draw_text(&F14, 4, 59, pass);
+    char l[40];
+    snprintf(l, sizeof(l), "Panel: http://%s", ip);
+    fb_draw_text(&F14, 4, 87, l);
+    detected_text(l, sizeof(l));
+    fb_draw_text(&F14, 4, 105, l);
+}
+
 // Odswiez liste stron z historii (unikalne ID sledzonych licznikow).
 // Ekran diagnostyczny - pokazuje czemu nie ma stron (do debugowania).
 static void draw_diag(void) {
@@ -869,19 +923,8 @@ static void draw_diag(void) {
         fb_draw_text(&F14, 4, 56, "Brak licznika na dashboardzie");
     }
 
-    // Ile licznikow modul juz uslyszal w eterze (odswiezane co minute razem
-    // z cala strona diagnostyczna).
-    int det = wmbus_decoder_get_seen_count();
     char dl[40];
-    if (det == 0) {
-        snprintf(dl, sizeof(dl), "Nasluchuje - brak licznikow");
-    } else if (det == 1) {
-        snprintf(dl, sizeof(dl), "Wykryto 1 licznik");
-    } else if (det % 10 >= 2 && det % 10 <= 4 && (det % 100 < 12 || det % 100 > 14)) {
-        snprintf(dl, sizeof(dl), "Wykryto %d liczniki", det);   // 2-4, 22-24...
-    } else {
-        snprintf(dl, sizeof(dl), "Wykryto %d licznikow", det);  // 5+, 11-14...
-    }
+    detected_text(dl, sizeof(dl));
     fb_draw_text(&F14, 4, 74, dl);
 
     // Adres, pod ktorym dostepny jest panel - w trybie AP adres bramki
@@ -1113,8 +1156,14 @@ static bool is_weather_page(int idx) {
 static bool is_clock_page(int idx) {
     return nvs_config_eink_clock() && idx == s_page_count + weather_pages();
 }
-static int total_pages_count(void) {
+// beta466: w trybie AP dochodzi ostatnia strona z nazwa i haslem sieci modulu.
+static bool ap_mode(void) { return wifi_manager_get_state() == WIFI_STATE_AP_MODE; }
+static int base_pages(void) {
     return s_page_count + weather_pages() + (nvs_config_eink_clock() ? 1 : 0);
+}
+static bool is_ap_page(int idx) { return ap_mode() && idx == base_pages(); }
+static int total_pages_count(void) {
+    return base_pages() + (ap_mode() ? 1 : 0);
 }
 
 // Wspolny rysunek biezacej strony. Wolac pod eink_lock().
@@ -1123,8 +1172,13 @@ static void draw_current_locked(void) {
     rebuild_pages();
     int total = total_pages_count();
     if (total == 0) { draw_diag(); return; }
+    // Wejscie w tryb AP: haslo ma byc widoczne od razu, bez szukania przyciskiem.
+    static bool s_ap_shown = false;
+    if (!ap_mode()) s_ap_shown = false;
+    else if (!s_ap_shown) { s_ap_shown = true; s_cur_page = total - 1; }
     if (s_cur_page < 0 || s_cur_page >= total) s_cur_page = 0;
-    if (is_clock_page(s_cur_page))        draw_clock_page(s_cur_page + 1, total);
+    if (is_ap_page(s_cur_page))           draw_ap_page(s_cur_page + 1, total);
+    else if (is_clock_page(s_cur_page))        draw_clock_page(s_cur_page + 1, total);
     else if (is_weather_page(s_cur_page)) draw_weather_page(s_cur_page + 1, total);
     else                                  draw_meter_page(s_page_ids[s_cur_page], s_cur_page + 1, total);
     eink_refresh();

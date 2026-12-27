@@ -1,12 +1,14 @@
 #include "sih_wd.h"
 #include "auth.h"
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <time.h>
 #include "nvs.h"
 #include "nvs_config.h"   // NVS_NAMESPACE
+#include "cfg_mirror.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -373,7 +375,44 @@ static void status_json(int si, char *out, size_t cap) {
              s_ses[si].remember ? "true" : "false", n, (unsigned)s_fail_ts, fip);
 }
 
+// beta466: czy zapytanie wyslala obca strona otwarta w przegladarce kogos z tej
+// samej sieci. Przegladarka dopisuje wtedy Origin z adresem tamtej strony, a
+// skrypt nie moze go zmienic. Brak naglowka = zwykle otwarcie panelu, curl,
+// Home Assistant - bez zmian. Za posrednikiem (reverse proxy) modul moze widziec
+// w Host wlasny adres, dlatego liczy sie tez X-Forwarded-Host: obca strona nie
+// moze go dopisac bez zgody serwera, ktorej modul nie daje.
+static void host_part(const char *s, char *out, size_t cap) {
+    const char *p = strstr(s, "://");
+    p = p ? p + 3 : s;
+    size_t n = (*p == '[') ? strcspn(p, "]") : strcspn(p, ":/, ");
+    if (n >= cap) n = cap - 1;
+    memcpy(out, p, n);
+    out[n] = 0;
+}
+
+static bool foreign_origin(httpd_req_t *req) {
+    size_t ol = httpd_req_get_hdr_value_len(req, "Origin");
+    if (ol == 0) return false;
+    char v[136], origin[100], host[100];
+    if (ol >= sizeof(v) || httpd_req_get_hdr_value_str(req, "Origin", v, sizeof(v)) != ESP_OK) return true;
+    host_part(v, origin, sizeof(origin));
+    static const char *const H[] = { "Host", "X-Forwarded-Host" };
+    for (int i = 0; i < 2; i++) {
+        if (httpd_req_get_hdr_value_str(req, H[i], v, sizeof(v)) != ESP_OK) continue;
+        host_part(v, host, sizeof(host));
+        if (host[0] && strcasecmp(origin, host) == 0) return false;
+    }
+    return true;
+}
+
+static esp_err_t refuse_foreign(httpd_req_t *req) {
+    ESP_LOGW(TAG, "Odrzucone zapytanie obcej strony do %.40s", req->uri);
+    send_json(req, "403 Forbidden", "{\"error\":\"origin\"}");
+    return (req->content_len > 2048) ? ESP_FAIL : ESP_OK;
+}
+
 esp_err_t auth_gate(httpd_req_t *req) {
+    if (foreign_origin(req)) return refuse_foreign(req);
     esp_err_t (*h)(httpd_req_t *) = (esp_err_t (*)(httpd_req_t *))req->user_ctx;
     sih_wd_http_enter(req->uri);   // beta436: straznik widzi, co obsluguje WWW
     LOCK();
@@ -382,6 +421,8 @@ esp_err_t auth_gate(httpd_req_t *req) {
     esp_err_t r;
     if (ok) {
         r = h(req);
+        if (req->method == HTTP_POST) cfg_mirror_touch();
+        cfg_mirror_poll();
     } else {
         send_json(req, "401 Unauthorized", "{\"error\":\"auth\"}");
         // Duza tresc (np. plik firmware) - zamknij polaczenie zamiast ja wczytywac.
@@ -508,7 +549,7 @@ static esp_err_t do_config(httpd_req_t *req, cJSON *js, char *out, size_t cap) {
     return send_json(req, NULL, out);
 }
 
-esp_err_t auth_handle(httpd_req_t *req) {
+static esp_err_t auth_handle_in(httpd_req_t *req) {
     static char out[384];   // handlery httpd dzialaja na jednym tasku
     if (req->method == HTTP_GET) {
         LOCK();
@@ -521,7 +562,12 @@ esp_err_t auth_handle(httpd_req_t *req) {
         return send_json(req, "400 Bad Request", "{\"error\":\"body\"}");
     char body[513];
     int got = 0;
+    int64_t t0 = esp_timer_get_time();
     while (got < (int)req->content_len) {
+        // beta466: serwer obsluguje jedno zapytanie naraz - bajt co kilka sekund
+        // blokowalby panel bez konca.
+        if (esp_timer_get_time() - t0 > 15000000LL)
+            return send_json(req, "408 Request Timeout", "{\"error\":\"body\"}");
         int r = httpd_req_recv(req, body + got, req->content_len - got);
         if (r <= 0) return send_json(req, "400 Bad Request", "{\"error\":\"body\"}");
         got += r;
@@ -558,6 +604,15 @@ esp_err_t auth_handle(httpd_req_t *req) {
     return r;
 }
 
+esp_err_t auth_handle(httpd_req_t *req) {
+    if (foreign_origin(req)) return refuse_foreign(req);
+    sih_wd_http_enter(req->uri);   // beta466: logowanie tez pod straznikiem
+    esp_err_t r = auth_handle_in(req);
+    if (req->method == HTTP_POST) cfg_mirror_touch();
+    sih_wd_http_leave();
+    return r;
+}
+
 // Zapis do NVS w osobnym, krotkim tasku: task przycisku ma tylko 3 KB stosu.
 static void save_task(void *arg) {
     (void)arg;
@@ -578,6 +633,7 @@ void auth_button_reset(void) {
     UNLOCK();
     if (was && xTaskCreate(save_task, "auth_save", 4096, NULL, 3, NULL) != pdPASS)
         ESP_LOGW(TAG, "Brak pamieci na zapis - logowanie wylaczone do restartu");
+    cfg_mirror_touch();
     ESP_LOGW(TAG, "Przycisk przewijania stron trzymany 10 s: logowanie do panelu %s",
              was ? "wylaczone" : "bylo juz wylaczone");
 }

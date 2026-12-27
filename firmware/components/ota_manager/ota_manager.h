@@ -19,6 +19,16 @@ typedef struct {
 } ota_status_t;
 
 void          ota_manager_init(void);
+// beta466: nowa wersja jest na probie, dopoki modul nie popracuje poprawnie
+// (Wi-Fi albo AP, serwer WWW, obrobka ramek). Wolac na samym koncu startu.
+void          ota_manager_boot_done(void);
+// Potwierdz od razu (uzytkownik zaczyna kolejna aktualizacje z panelu).
+void          ota_confirm_now(const char *why);
+bool          ota_in_progress(void);
+// Poczatek obrazu (co najmniej OTA_HEAD_NEED bajtow): NULL = firmware tego
+// modulu, inaczej komunikat dla panelu.
+#define OTA_HEAD_NEED 288
+const char   *ota_image_check(const void *head, size_t len);
 void          ota_start_from_url(const char *url);
 // tag: najnowszy tag bety znany panelowi (NULL/"" = znajdz przez API GitHub)
 void          ota_start_from_github(bool beta_channel, const char *tag);
@@ -33,7 +43,7 @@ int           ota_update_json(char *buf, size_t cap);   // "upd":{...} do /api/s
 int           ota_version_cmp(const char *a, const char *b);  // >0: a nowsza
 
 // Whitelist source-of-truth dla OTA. Zwraca true tylko dla https:// URL-i
-// zaczynajacych sie od dozwolonego prefiksu (github.com, objects.githubusercontent.com,
-// api.github.com, www.smartinhome.pl). Wolane rowniez z api_handlers.c
+// zaczynajacych sie od dozwolonego prefiksu (wydania smartinhome/SIHOS17 na GitHubie
+// i www.smartinhome.pl). Wolane rowniez z api_handlers.c
 // przed uruchomieniem OTA - defence-in-depth (fail-fast 400 zanim task startuje).
 bool          ota_url_allowed(const char *url);

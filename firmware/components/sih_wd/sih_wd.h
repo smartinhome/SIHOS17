@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 // beta436: straznik zawieszen calego modulu. Modul potrafil stanac w calosci
 // (WWW, MQTT, e-ink) i wracal dopiero po odcieciu zasilania, a watchdog zadan
@@ -14,3 +15,11 @@ void sih_wd_worker_alive(void);               // zadanie ramek: zyje
 void sih_wd_worker_stage(const char *stage);  // literal; NULL = czeka na ramke
 void sih_wd_http_enter(const char *uri);
 void sih_wd_http_leave(void);
+
+// beta466
+bool sih_wd_http_busy(void);        // trwa obsluga zapytania WWW
+bool sih_wd_worker_ok(void);        // zadanie ramek zglosilo sie w ostatnich 30 s
+bool sih_wd_tripped(void);          // straznik wlasnie restartuje modul
+// Sonda serwera WWW, wolana co 10 s. Zwraca, od ilu sekund serwer nie
+// odpowiada, choc zadne zapytanie nie jest obslugiwane (0 = dziala).
+void sih_wd_set_http_probe(uint32_t (*fn)(void));

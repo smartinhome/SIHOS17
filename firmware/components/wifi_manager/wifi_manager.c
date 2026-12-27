@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "nvs.h"
+#include "esp_random.h"
 #include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -343,6 +344,136 @@ static void event_handler(void *arg, esp_event_base_t base,
     }
 }
 
+// ---------------------------------------------------------------------------
+// beta466: haslo sieci modulu (tryb AP).
+// Dotad kazdy modul mial to samo haslo, opisane w publicznym README, wiec przy
+// braku routera panel z kluczami AES byl otwarty dla kazdego w zasiegu.
+// Losowe, a nie z adresu MAC: MAC widac w eterze, a kod jest publiczny.
+// ---------------------------------------------------------------------------
+#define APPASS_KEY "appass"
+#define APPASS_VER 1
+
+typedef struct {
+    uint8_t ver;
+    uint8_t custom;                   // 1 = ustawione przez uzytkownika
+    char    pass[AP_PASS_MAX + 1];
+} appass_t;
+
+static appass_t s_app;
+// Do czasu sprawdzenia wyswietlacza zakladamy, ze jest: haslo losowe istnieje
+// tylko tam, gdzie poprzednio zostal wykryty.
+static bool     s_ap_disp = true;
+
+static void appass_load(void) {
+    memset(&s_app, 0, sizeof(s_app));
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
+    appass_t a;
+    size_t sz = sizeof(a);
+    if (nvs_get_blob(h, APPASS_KEY, &a, &sz) == ESP_OK && sz == sizeof(a) && a.ver == APPASS_VER) {
+        a.pass[AP_PASS_MAX] = 0;
+        if (strlen(a.pass) >= AP_PASS_MIN) s_app = a;
+    }
+    nvs_close(h);
+}
+
+static bool appass_store(const appass_t *a) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, APPASS_KEY, a, sizeof(*a)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+// Haslo, ktore obowiazuje teraz.
+static const char *ap_pass_now(void) {
+    if (s_app.pass[0] && (s_app.custom || s_ap_disp)) return s_app.pass;
+    return nvs_config_ptr()->ap_pass;
+}
+
+// Nowe losowe haslo. Bez znakow, ktore myla sie na ekranie (0 o, 1 l i).
+// Nieudany zapis = zostaje dotychczasowe, inaczej po restarcie byloby inne.
+static bool appass_generate(void) {
+    static const char ABC[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    const uint32_t N = sizeof(ABC) - 1;
+    appass_t a;
+    memset(&a, 0, sizeof(a));
+    a.ver = APPASS_VER;
+    for (int i = 0; i < 10; ) {
+        uint8_t v = (uint8_t)esp_random();      // Wi-Fi juz dziala - prawdziwa losowosc
+        if (v >= 256 / N * N) continue;         // bez przewagi pierwszych znakow
+        a.pass[i++] = ABC[v % N];
+    }
+    if (!appass_store(&a)) {
+        ESP_LOGW(TAG, "Haslo sieci modulu: zapis nieudany - zostaje dotychczasowe");
+        return false;
+    }
+    s_app = a;
+    ESP_LOGI(TAG, "Haslo sieci modulu: wylosowano nowe (widac je na wyswietlaczu i w panelu)");
+    return true;
+}
+
+void wifi_manager_ap_pass_apply(void) {
+    if (s_state != WIFI_STATE_AP_MODE) return;
+    wifi_config_t c;
+    if (esp_wifi_get_config(WIFI_IF_AP, &c) != ESP_OK) return;
+    const char *p = ap_pass_now();
+    if (strncmp((const char *)c.ap.password, p, sizeof(c.ap.password)) == 0) return;
+    memset(c.ap.password, 0, sizeof(c.ap.password));
+    strlcpy((char *)c.ap.password, p, sizeof(c.ap.password));
+    esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &c);
+    if (e == ESP_OK) ESP_LOGI(TAG, "Tryb AP: nowe haslo sieci dziala");
+    else             ESP_LOGE(TAG, "Tryb AP: zmiana hasla nieudana (%s)", esp_err_to_name(e));
+}
+
+void wifi_manager_ap_display(bool present) {
+    s_ap_disp = present;
+    if (present && !s_app.pass[0]) appass_generate();
+    ESP_LOGI(TAG, "Wyswietlacz %s - haslo sieci modulu: %s", present ? "wykryty" : "niewykryty",
+             s_app.custom ? "wlasne" : (present && s_app.pass[0]) ? "losowe" : "fabryczne");
+    wifi_manager_ap_pass_apply();
+}
+
+void wifi_manager_ap_info(char *ssid, size_t sl, char *pass, size_t pl) {
+    if (ssid) strlcpy(ssid, nvs_config_ptr()->ap_ssid, sl);
+    if (pass) strlcpy(pass, ap_pass_now(), pl);
+}
+
+const char *wifi_manager_ap_pass_set(const char *pass) {
+    if (!pass || !pass[0]) {
+        if (s_ap_disp) return appass_generate() ? NULL : "Zapis hasla nieudany.";
+        appass_t z;
+        memset(&z, 0, sizeof(z));
+        if (!appass_store(&z)) return "Zapis hasla nieudany.";
+        s_app = z;
+        return NULL;
+    }
+    size_t n = strlen(pass);
+    if (n < AP_PASS_MIN || n > AP_PASS_MAX) return "Haslo musi miec od 8 do 30 znakow.";
+    // Tylko znaki, ktore da sie pokazac na e-inku.
+    for (size_t i = 0; i < n; i++) {
+        char ch = pass[i];
+        bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  strchr(".-+!", ch) != NULL;
+        if (!ok) return "Dozwolone sa litery bez polskich znakow, cyfry oraz . - + !";
+    }
+    appass_t a;
+    memset(&a, 0, sizeof(a));
+    a.ver = APPASS_VER;
+    a.custom = 1;
+    strlcpy(a.pass, pass, sizeof(a.pass));
+    if (!appass_store(&a)) return "Zapis hasla nieudany.";
+    s_app = a;
+    ESP_LOGI(TAG, "Haslo sieci modulu: ustawiono wlasne");
+    return NULL;
+}
+
+void wifi_manager_ap_pass_reset(void) {
+    if (!s_app.custom) return;
+    wifi_manager_ap_pass_set(NULL);
+    wifi_manager_ap_pass_apply();
+}
+
 static void start_ap(const sih_config_t *cfg) {
     s_sta_autoconnect = false;   // w AP interfejs STA sluzy wylacznie do skanowania
     s_ap_clients = 0;
@@ -350,7 +481,7 @@ static void start_ap(const sih_config_t *cfg) {
     if (!s_sta_netif) s_sta_netif = esp_netif_create_default_wifi_sta();
     wifi_config_t ap_cfg = {0};
     strlcpy((char *)ap_cfg.ap.ssid,     cfg->ap_ssid, sizeof(ap_cfg.ap.ssid));
-    strlcpy((char *)ap_cfg.ap.password, cfg->ap_pass,  sizeof(ap_cfg.ap.password));
+    strlcpy((char *)ap_cfg.ap.password, ap_pass_now(), sizeof(ap_cfg.ap.password));
     ap_cfg.ap.max_connection = 4;
     ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
     // APSTA (nie czysty AP): skanowanie wymaga interfejsu STA. Dzieki temu
@@ -396,6 +527,7 @@ void wifi_manager_init(void) {
     s_wifi_eg = xEventGroupCreate();
     const sih_config_t *cfg = nvs_config_ptr();
     netcfg_load();
+    appass_load();
     netcfg_trial_start();     // beta394: takze w trybie AP - inaczej zly adres zostalby na zawsze
 
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
@@ -536,9 +668,12 @@ int wifi_manager_scan(char *json_buf, int cap) {
             if (strcmp((const char *)recs[j].ssid, ssid) == 0) { dup = true; break; }
         }
         if (dup) continue;
-        // escapowanie cudzyslowu w SSID
+        // beta466: rekord ma najwyzej ok. 105 B - sprawdzamy PRZED zapisem
+        if (n > cap - 128) break;
+        // escapowanie cudzyslowu w SSID; znaki sterujace psuly caly JSON
         char esc[65]; int e = 0;
         for (int k = 0; ssid[k] && e < 63; k++) {
+            if ((unsigned char)ssid[k] < 0x20) continue;
             if (ssid[k] == '"' || ssid[k] == '\\') esc[e++] = '\\';
             esc[e++] = ssid[k];
         }
@@ -546,7 +681,6 @@ int wifi_manager_scan(char *json_buf, int cap) {
         n += snprintf(json_buf + n, cap - n, "%s{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":%d}",
                       written ? "," : "", esc, recs[i].rssi, recs[i].authmode);
         written++;
-        if (n > cap - 80) break;
     }
     snprintf(json_buf + n, cap - n, "]");
     free(recs);
@@ -588,12 +722,14 @@ int wifi_manager_netcfg_json(char *buf, int cap) {
         "{\"static\":%s,\"pending\":%s,\"pending_s\":%d,"
         "\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
         "\"cur_ip\":\"%s\",\"cur_mask\":\"%s\",\"cur_gw\":\"%s\",\"cur_dns\":\"%s\","
-        "\"ap\":%s}",
+        "\"ap\":%s,\"ap_ssid\":\"%s\",\"ap_pass\":\"%s\",\"ap_custom\":%s,\"ap_disp\":%s}",
         s_net.on ? "true" : "false", s_net.pending ? "true" : "false", left,
         s_net.on ? ip : "", s_net.on ? mask : "", s_net.on ? gw : "",
         (s_net.on && s_net.dns) ? dns : "",
         cip, cmask, cgw, cdns,
-        s_state == WIFI_STATE_AP_MODE ? "true" : "false");
+        s_state == WIFI_STATE_AP_MODE ? "true" : "false",
+        nvs_config_ptr()->ap_ssid, ap_pass_now(),
+        s_app.custom ? "true" : "false", s_ap_disp ? "true" : "false");
 }
 
 const char *wifi_manager_netcfg_save(bool on, const char *ip, const char *mask,

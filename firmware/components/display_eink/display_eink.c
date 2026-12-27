@@ -674,7 +674,7 @@ static void draw_meter_page(const char *id, int page_no, int total_pages) {
 
     // Wybierz glowne pole kumulacyjne (energia/woda/gaz) - do duzego widoku.
     int main_idx = -1, main_r = 99;
-    hist_display_t main_s; bool main_ok = false;
+    hist_display_t main_s = {0}; bool main_ok = false;
     for (int i = 0; i < nkeys; i++) {
         hist_display_t s;
         if (history_display_summary(keys[i], &s) && s.cumulative && s.has_value) {

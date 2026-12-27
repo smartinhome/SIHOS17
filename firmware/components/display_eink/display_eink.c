@@ -800,9 +800,15 @@ static void draw_meter_page(const char *id, int page_no, int total_pages) {
             fb_draw_text(&F14, 7, 74, "przedwcz:");
             fb_draw_text(&F14, 80, 74, line);
         } else fb_draw_text(&F14, 7, 74, "przedwcz:  --");
+        // beta464: ta sama wysokosc co L3 (88) i stan zaraz za dwukropkiem.
         fmt_val(line, sizeof(line), main_s.last_total, unit, 3);
-        fb_draw_text(&F14, 7, 90, "licznik:");
-        fb_draw_text(&F14, 80, 90, line);
+        char stan[48];
+        snprintf(stan, sizeof(stan), "licznik: %s", line);
+        if (volt_y > 88 && 7 + fb_text_width(&F14, stan) > 186) {   // 6 cyfr: nie wchodz na L3
+            fmt_val(line, sizeof(line), main_s.last_total, unit, 2);
+            snprintf(stan, sizeof(stan), "licznik: %s", line);
+        }
+        fb_draw_text(&F14, 7, 88, stan);
     } else {
         // Brak pola kumulacyjnego - pokaz tylko pola chwilowe (np. same napiecia).
         int y = 22;

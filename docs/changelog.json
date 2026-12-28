@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta467",
+   "data": "2026-12-28",
+   "godz": "21:26",
+   "kat": "Nowość",
+   "opis": "ESP-IDF 5.2.8 i pewniejsze przejście w tryb AP"
+  },
+  {
    "v": "v1.0.0-beta466",
    "data": "2026-12-27",
    "godz": "21:30",

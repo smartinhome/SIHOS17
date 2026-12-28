@@ -60,7 +60,7 @@ bool ota_url_allowed(const char *url) {
 const char *ota_image_check(const void *head, size_t len) {
     _Static_assert(OTA_HEAD_NEED == sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t)
                                     + sizeof(esp_app_desc_t), "OTA_HEAD_NEED");
-    if (len < OTA_HEAD_NEED) return "Plik nie jest firmware";
+    if (len < OTA_HEAD_NEED) return "To nie jest plik z oprogramowaniem modułu";
     const uint8_t *b = (const uint8_t *)head;
     esp_image_header_t ih;
     memcpy(&ih, b, sizeof(ih));
@@ -68,12 +68,12 @@ const char *ota_image_check(const void *head, size_t len) {
     const uint8_t *d = b + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
     memcpy(&magic, d + offsetof(esp_app_desc_t, magic_word), sizeof(magic));
     if (ih.magic != ESP_IMAGE_HEADER_MAGIC || magic != ESP_APP_DESC_MAGIC_WORD)
-        return "Plik nie jest firmware";
-    if (ih.chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID) return "Firmware dla innego ukladu ESP32";
+        return "To nie jest plik z oprogramowaniem modułu";
+    if (ih.chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID) return "Oprogramowanie dla innego układu ESP32";
     const esp_app_desc_t *cur = esp_app_get_description();
     if (strncmp((const char *)d + offsetof(esp_app_desc_t, project_name), cur->project_name,
                 sizeof(cur->project_name)) != 0)
-        return "To firmware innego urzadzenia";
+        return "To oprogramowanie innego urządzenia";
     return NULL;
 }
 
@@ -208,7 +208,7 @@ static dl_result_t ota_download(const char *url) {
     }
     char *buf = malloc(OTA_DL_BUF);
     if (!buf) {
-        snprintf(s_status.error, sizeof(s_status.error), "Brak pamieci na bufor OTA");
+        snprintf(s_status.error, sizeof(s_status.error), "Za mało pamięci na aktualizację");
         return DL_FAIL;
     }
 
@@ -247,9 +247,9 @@ static dl_result_t ota_download(const char *url) {
         if (st == 404) {
             // kanal oficjalny (latest/download) daje 404, gdy nie ma zadnego wydania bez bety
             if (s_no_downgrade && !s_gh_beta)
-                snprintf(s_status.error, sizeof(s_status.error), "Brak oficjalnego wydania na GitHub");
+                snprintf(s_status.error, sizeof(s_status.error), "Na GitHubie nie ma oficjalnego wydania");
             else
-                snprintf(s_status.error, sizeof(s_status.error), "Brak pliku firmware na GitHub (404)");
+                snprintf(s_status.error, sizeof(s_status.error), "Na GitHubie nie ma pliku aktualizacji (404)");
             fatal = true;
         } else if (st != 200 && st != 206) {
             ESP_LOGW(TAG, "OTA: HTTP %d", st);
@@ -262,12 +262,12 @@ static dl_result_t ota_download(const char *url) {
                 if (total < 0) total = t;
                 else if (t != total) {
                     // inny rozmiar = inny plik pod tym samym adresem (nowe wydanie)
-                    snprintf(s_status.error, sizeof(s_status.error), "Plik zmienil sie w trakcie pobierania");
+                    snprintf(s_status.error, sizeof(s_status.error), "Plik zmienił się w trakcie pobierania");
                     fatal = true;
                 }
             }
             if (!fatal && total > (int64_t)part->size) {
-                snprintf(s_status.error, sizeof(s_status.error), "Obraz wiekszy od partycji OTA");
+                snprintf(s_status.error, sizeof(s_status.error), "Plik jest za duży dla tego modułu");
                 fatal = true;
             }
             int fill = 0, stall = 0;
@@ -324,7 +324,7 @@ static dl_result_t ota_download(const char *url) {
                             ESP_LOGW(TAG, "OTA: %s zbudowana wczesniej niz zainstalowana %s - pomijam",
                                      ver, cur->version);
                             snprintf(s_status.error, sizeof(s_status.error),
-                                     "Zainstalowana jest nowsza niz %s", ver);
+                                     "Masz już wersję nowszą niż %s", ver);
                             esp_http_client_cleanup(c);
                             free(buf);
                             return DL_UPTODATE;
@@ -382,16 +382,16 @@ static dl_result_t ota_download(const char *url) {
         if (!fatal && (noprog >= OTA_MAX_NOPROG || tries >= OTA_MAX_TRIES)) {
             if (lowmem && total > 0)
                 snprintf(s_status.error, sizeof(s_status.error),
-                         "Przerwane przy %d%% - za malo RAM (wolne %u KB, blok %u KB)",
+                         "Przerwane przy %d%%: za mało RAM (wolne %u KB, blok %u KB)",
                          s_status.progress_pct, lm_free, lm_blk);
             else if (lowmem)
                 snprintf(s_status.error, sizeof(s_status.error),
-                         "Za malo RAM na polaczenie (wolne %u KB, blok %u KB)", lm_free, lm_blk);
+                         "Za mało RAM na połączenie (wolne %u KB, blok %u KB)", lm_free, lm_blk);
             else if (total > 0)
-                snprintf(s_status.error, sizeof(s_status.error), "Pobieranie przerwane przy %d%% - slabe lacze?",
+                snprintf(s_status.error, sizeof(s_status.error), "Pobieranie przerwane przy %d%%. Słabe łącze?",
                          s_status.progress_pct);
             else if (!s_status.error[0])
-                snprintf(s_status.error, sizeof(s_status.error), "Brak polaczenia z serwerem firmware");
+                snprintf(s_status.error, sizeof(s_status.error), "Brak połączenia z serwerem aktualizacji");
         }
         ESP_LOGE(TAG, "OTA: niepowodzenie po %d polaczeniach: %s", tries, s_status.error);
         return DL_FAIL;
@@ -672,10 +672,10 @@ static void ota_github_task(void *arg) {
         if (g != GH_OK) {
             const char *m =
                 g == GH_RATE_LIMIT ? "GitHub: limit zapytan, sprobuj za godzine" :
-                g == GH_NO_CONN    ? "Brak polaczenia z GitHub (internet/DNS)" :
+                g == GH_NO_CONN    ? "Brak połączenia z GitHubem (internet/DNS)" :
                 g == GH_HTTP       ? "GitHub odpowiedzial bledem, sprobuj pozniej" :
-                g == GH_NO_MEM     ? "Za malo pamieci na polaczenie z GitHub" :
-                                     "Nie znaleziono firmware (beta) na GitHub";
+                g == GH_NO_MEM     ? "Za mało pamięci na połączenie z GitHubem" :
+                                     "Na GitHubie nie ma wersji beta";
             strlcpy(s_status.error, m, sizeof(s_status.error));
             s_status.state = OTA_STATE_FAILED;
             ota_resume_services();
@@ -708,7 +708,7 @@ static bool gh_tag_ok(const char *t) {
 // beta463: bez tego brak RAM na stos zadania konczyl sie cisza - przycisk
 // "Aktualizuj" nic nie robil i nic nie pokazywal.
 static void ota_no_task_mem(void) {
-    snprintf(s_status.error, sizeof(s_status.error), "Za malo RAM (blok %u KB) - uruchom modul ponownie",
+    snprintf(s_status.error, sizeof(s_status.error), "Za mało RAM (blok %u KB). Uruchom moduł ponownie",
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024));
     s_status.state = OTA_STATE_FAILED;
     ESP_LOGE(TAG, "OTA: %s", s_status.error);

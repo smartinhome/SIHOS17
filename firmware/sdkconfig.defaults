@@ -78,6 +78,10 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_ESP_WIFI_SLP_IRAM_OPT=n
+# beta467: sterownik WiFi w ESP-IDF 5.2.8 trzyma w RAM o ok. 5 KB wiecej kodu
+# niz w 5.2.1. To przenosi jego dodatkowa czesc do flasha - wolnej pamieci
+# jest dzieki temu tyle samo co przed zmiana wersji.
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
 CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
 CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
 
@@ -102,6 +106,9 @@ CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11520
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+# beta467: w ESP-IDF 5.2.8 domyslnie wylaczone. Gotowe tablice we flashu
+# przyspieszaja laczenie HTTPS (GitHub, pogoda) - zostaje jak dotad.
+CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
 
 # Nieuzywane: WPA2-Enterprise (siec domowa), OWE.
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n

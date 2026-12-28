@@ -36,7 +36,7 @@ jobs:
       - name: Setup ESP-IDF
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.2.1
+          esp_idf_version: v5.2.8
           target: esp32c6
           path: firmware
 

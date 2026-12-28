@@ -8,7 +8,7 @@ dane przez Web UI oraz REST API.
 ## Pierwsze uruchomienie
 
 ```bash
-# Wymagania: ESP-IDF v5.2+
+# Wymagania: ESP-IDF v5.2.8
 git clone https://github.com/TWOJ_NICK/sih-wmbus-reader
 cd sih-wmbus-reader/firmware
 

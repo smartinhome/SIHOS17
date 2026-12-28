@@ -212,6 +212,9 @@ static void ap_retry_fire(void *arg) {
         }
         return;
     }
+    // beta467: haslo zmienione w chwili, gdy trwala proba polaczenia, sterownik
+    // odrzuca (ESP_ERR_WIFI_STATE) - tu wchodzi najpozniej po minucie.
+    wifi_manager_ap_pass_apply();
     const sih_config_t *cfg = nvs_config_ptr();
     if (!cfg->wifi_ssid[0]) return;
     s_ap_tick++;
@@ -219,7 +222,10 @@ static void ap_retry_fire(void *arg) {
     wifi_config_t sta_cfg = {0};
     ssid_copy(sta_cfg.sta.ssid, cfg->wifi_ssid);
     strlcpy((char *)sta_cfg.sta.password, cfg->wifi_pass, sizeof(sta_cfg.sta.password));
-    if (esp_wifi_set_config(WIFI_IF_STA, &sta_cfg) != ESP_OK) return;
+    if (esp_wifi_set_config(WIFI_IF_STA, &sta_cfg) != ESP_OK) {
+        esp_wifi_disconnect();   // przerwij zawieszone laczenie, proba za minute
+        return;
+    }
     s_ap_try = true;
     s_ap_try_ticks = 0;
     if (esp_wifi_connect() != ESP_OK) {
@@ -422,8 +428,9 @@ void wifi_manager_ap_pass_apply(void) {
     memset(c.ap.password, 0, sizeof(c.ap.password));
     strlcpy((char *)c.ap.password, p, sizeof(c.ap.password));
     esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &c);
-    if (e == ESP_OK) ESP_LOGI(TAG, "Tryb AP: nowe haslo sieci dziala");
-    else             ESP_LOGE(TAG, "Tryb AP: zmiana hasla nieudana (%s)", esp_err_to_name(e));
+    if (e == ESP_OK)                  ESP_LOGI(TAG, "Tryb AP: nowe haslo sieci dziala");
+    else if (e == ESP_ERR_WIFI_STATE) ESP_LOGW(TAG, "Tryb AP: trwa proba polaczenia - nowe haslo za chwile");
+    else                              ESP_LOGE(TAG, "Tryb AP: zmiana hasla nieudana (%s)", esp_err_to_name(e));
 }
 
 void wifi_manager_ap_display(bool present) {
@@ -441,28 +448,28 @@ void wifi_manager_ap_info(char *ssid, size_t sl, char *pass, size_t pl) {
 
 const char *wifi_manager_ap_pass_set(const char *pass) {
     if (!pass || !pass[0]) {
-        if (s_ap_disp) return appass_generate() ? NULL : "Zapis hasla nieudany.";
+        if (s_ap_disp) return appass_generate() ? NULL : "Nie udało się zapisać hasła.";
         appass_t z;
         memset(&z, 0, sizeof(z));
-        if (!appass_store(&z)) return "Zapis hasla nieudany.";
+        if (!appass_store(&z)) return "Nie udało się zapisać hasła.";
         s_app = z;
         return NULL;
     }
     size_t n = strlen(pass);
-    if (n < AP_PASS_MIN || n > AP_PASS_MAX) return "Haslo musi miec od 8 do 30 znakow.";
+    if (n < AP_PASS_MIN || n > AP_PASS_MAX) return "Hasło musi mieć od 8 do 30 znaków.";
     // Tylko znaki, ktore da sie pokazac na e-inku.
     for (size_t i = 0; i < n; i++) {
         char ch = pass[i];
         bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
                   strchr(".-+!", ch) != NULL;
-        if (!ok) return "Dozwolone sa litery bez polskich znakow, cyfry oraz . - + !";
+        if (!ok) return "Dozwolone są litery bez polskich znaków, cyfry oraz . - + !";
     }
     appass_t a;
     memset(&a, 0, sizeof(a));
     a.ver = APPASS_VER;
     a.custom = 1;
     strlcpy(a.pass, pass, sizeof(a.pass));
-    if (!appass_store(&a)) return "Zapis hasla nieudany.";
+    if (!appass_store(&a)) return "Nie udało się zapisać hasła.";
     s_app = a;
     ESP_LOGI(TAG, "Haslo sieci modulu: ustawiono wlasne");
     return NULL;
@@ -472,6 +479,19 @@ void wifi_manager_ap_pass_reset(void) {
     if (!s_app.custom) return;
     wifi_manager_ap_pass_set(NULL);
     wifi_manager_ap_pass_apply();
+}
+
+// beta467: od ESP-IDF 5.2.6 zmiana konfiguracji w trakcie laczenia z routerem
+// zwraca ESP_ERR_WIFI_STATE. ESP_ERROR_CHECK restartowalby wtedy modul w petli
+// dokladnie wtedy, gdy brakuje routera i potrzebny jest tryb AP.
+static esp_err_t wifi_cfg_set(wifi_interface_t ifx, wifi_config_t *c) {
+    esp_err_t e = esp_wifi_set_config(ifx, c);
+    for (int i = 0; i < 30 && e == ESP_ERR_WIFI_STATE; i++) {
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        e = esp_wifi_set_config(ifx, c);
+    }
+    return e;
 }
 
 static void start_ap(const sih_config_t *cfg) {
@@ -487,7 +507,8 @@ static void start_ap(const sih_config_t *cfg) {
     // APSTA (nie czysty AP): skanowanie wymaga interfejsu STA. Dzieki temu
     // /api/wifi/scan nie musi przelaczac trybu, co rozlaczalo klientow AP.
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+    // Bez tej konfiguracji siec modulu bylaby otwarta - tu restart jest lepszy.
+    ESP_ERROR_CHECK(wifi_cfg_set(WIFI_IF_AP, &ap_cfg));
     // Interfejs STA jest wlaczony WYLACZNIE po to, by dzialalo skanowanie sieci.
     // Bez jawnie pustej konfiguracji sterownik co ~2 s probuje szukac sieci do
     // polaczenia i zasypuje log ostrzezeniem "Haven't to connect to a suitable
@@ -495,7 +516,8 @@ static void start_ap(const sih_config_t *cfg) {
     // przy duzym ruchu radiowym gubily sie przez to zadania HTTP i panel
     // potrafil pokazac pusta liste licznikow.
     wifi_config_t sta_idle = {0};
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_idle));
+    esp_err_t se = wifi_cfg_set(WIFI_IF_STA, &sta_idle);
+    if (se != ESP_OK) ESP_LOGW(TAG, "Tryb AP: STA bez pustej konfiguracji (%s)", esp_err_to_name(se));
     ESP_ERROR_CHECK(esp_wifi_start());
     s_state = WIFI_STATE_AP_MODE;
     mqtt_pub_stop();   // w trybie AP nie ma dostepu do brokera
@@ -566,6 +588,8 @@ void wifi_manager_init(void) {
 
     if (!(bits & WIFI_CONNECTED_BIT)) {
         ESP_LOGW(TAG, "STA failed — fallback AP");
+        s_sta_autoconnect = false;   // rozlaczenie ponizej nie ma ponawiac laczenia
+        esp_wifi_disconnect();
         esp_wifi_stop();
         start_ap(cfg);
     }

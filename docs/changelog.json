@@ -3,6 +3,13 @@
  "opis": "Lista zmian firmware. Nowe wersje dopisuje GitHub Actions; opis i kategorie mozna poprawiac recznie.",
  "wersje": [
   {
+   "v": "v1.0.0-beta468",
+   "data": "2026-12-28",
+   "godz": "21:35",
+   "kat": "Nowość",
+   "opis": "Wartości nad słupkami w Historii, kolor słupków na dashboardzie"
+  },
+  {
    "v": "v1.0.0-beta467",
    "data": "2026-12-28",
    "godz": "21:26",
